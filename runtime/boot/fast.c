@@ -216,6 +216,16 @@ u32 n_figure(u32 me, float dt) {
     u32 out[16] __attribute__((aligned(16))); a = W32(me, 196); node_call(a, (u32)out, VT(a, 44)); return 0;
 }
 
+/* 2d36d8(task, time): the camera. The original moves it twice in every step of the logic, each time by 0.02 s, so four times in a picture. Here once by 0.04 s:
+   the constant is changed in the code of 145110 (camera_step), whose smoothing takes it as a parameter. */
+static u32 h_camera;
+u32 n_camera(u32 task, u32 time) { u32 cam = G32(0x5b6fc4); if (cam) node_call(cam, time, h_camera); return G32(0x71fec8); }
+int camera_step(void) {
+    u32 *p = (u32 *)(0x145110 + D), at[2] = {0x48 / 4, 0x3a0 / 4}; h_camera = hot_addr(0x145110);
+    for (int i = 0; i < 2; i++) if (p[at[i]] != 0x3c013ca3 || p[at[i] + 1] != 0x3421d70b) return 0;      /* lui at / ori at: 0.02f */
+    for (int i = 0; i < 2; i++) { p[at[i]] = 0x3c013d23; p[at[i] + 1] = 0x3421d70a; } return 1;
+}
+
 /* The visitor's own sphere (+44) and the box around it (+60): 42e350 returns the sphere, 42e358 sets both */
 extern u32 node_call3(u32 a, u32 b, u32 c, u32 fn), hot_addr(u32 a);
 static u32 h_get, h_put, h_angles, h_queue, h_record;

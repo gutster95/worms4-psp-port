@@ -139,3 +139,13 @@
 * The scheduler keeps its tasks in a sorted list: time, then the class name (300 `strcmp` a picture), then number; every task is searched for and put in again each step. Next to rewrite.
 * Figures (`n_figure`): the idea that every figure is posed twice a picture (two logic steps) was wrong, 43 of 59,694 calls. But of 42 figures in the test match only 8 are worms;
   those not in view are posed every 4th picture: 10,924 of 48,385 left out, heavy 40.3 -> 39.8 ms (one run each, with watches). No change in the test pictures but the known ones.
+
+## Fewer runs instead of faster functions (444 MHz, scripted match, PSP)
+
+* Scheduler of the game logic (58c3f0) in C: 9.4 -> 8.2 ms in the heavy scene. Only about 22 tasks run in a picture, the tasks themselves are what costs.
+* `tasks.txt` times each task by its function. The most expensive one is the camera (2d36d8): it calls 145110 twice in every step of 20 ms,
+  each time for 0.02 s, so four times in a picture. Now once for 0.04 s. Logic 14.5 -> 13.5 ms (heavy), 19.0 -> 17.6 (start of the match), 13.9 -> 12.2 (light).
+  The camera stands a few pixels elsewhere while it moves.
+* Tried and taken back: the landscape (1ebd30, 975 pieces) in C with groups of 8. A third of the tests, but no gain (heavy 1.19 -> 1.36 ms, light 0.81 -> 0.45).
+  The 4 ms seen before were mostly the time measurement of 975 calls. Rule: never judge a function while its frequent callees are timed too;
+  compare the same build with `slow.txt`.
