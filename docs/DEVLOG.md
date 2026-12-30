@@ -99,3 +99,5 @@
   Media Engine's cache and it waited for ever. Now 3,365 pictures without a fault, waiting 9 us a picture. Compared: 15 of 190 pictures
   differ, the eight logged ones in the last bit of one matrix value (rounding). It is halted before the program ends; standby is locked while it runs.
 * What it gains so far: nothing (11-17 fps in the heavy scene with and without it). This part was too small a share of the main CPU's work.
+* New search for the order of the code after that: 27,000 -> 14,000 simulated misses per picture, on the PSP 2.54 -> 2.24 per 1000 cycles. Back to the speed before
+  (200 draws 20-23 fps, over 900 draws 12-17); with and without the Media Engine still the same. Next: whole passes of the drawing on it.
