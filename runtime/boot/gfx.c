@@ -183,22 +183,10 @@ static u32 light_of(int on) { on = on != 0; if (!light_list[on]) { if (state_n >
    hid the clouds, others with every picture. Nothing lies behind the dome, so it does not write its depth. Flat things (water) keep theirs. */
 #define DOME(x, y, z, s) ((x) > 5000 && (y) > 5000 && (z) > 5000 && !((s)[11] & 1))
 static const u32 *dome_state(const u32 *s) { static u32 t[18]; memcpy(t, s, sizeof t); t[11] |= 1; return t; }
-/* Echoes: the displays that rest (fast.c, part_rests) are the same for the next pictures, but each of their 100 shapes costs 25 to 100 us on its way through the game's
-   functions. In the picture in which such a part is really visited, the records its shapes make are kept (echo_begin, echo_end), with vertices of their own; in the next
-   three pictures they are written again (echo_again). A shape is known by its address and its matrix. Vertices are written to one of two places in turn, the GE may still
-   read the other. noecho.txt: off. */
-#define NECHO 256
-#define ECHO_WORDS 96
-typedef struct { u32 shape, made, gen, words, heads, draws, *w; u8 *mem[2]; u32 cap[2], used, need, side; const u32 *state; u32 st[2][20], lit[2]; float m[16]; } Echo;
-static Echo *echo, *echo_now; static struct { u32 shape, pic, again; } echo_marks[512]; static u32 echo_gen = 1, *echo_from, echo_draws, n_echo, n_echo_made, n_echo_not; static int echo_off = -1;
-void echo_mark(u32 shape, int again) { u32 h = (shape >> 4 ^ shape >> 13) & 511; echo_marks[h].shape = shape; echo_marks[h].pic = frame_no; echo_marks[h].again = again; }
-static void echo_head(const u32 *s, int lit) { Echo *e = echo_now; if (e->heads < 2) { memcpy(e->st[e->heads], s, 80); e->lit[e->heads] = lit; } e->heads++; }
-static void *echo_pool(u32 n) { Echo *e = echo_now; e->need += n; if (e->used + n > e->cap[e->side]) return 0; void *p = e->mem[e->side] + e->used; e->used += n; return p; }
 /* Everything a draw needs besides its vertices: state, lights, texture offset (scrolling), matrix with scale */
 static int head(int lit, const float *m, float sx, float sy, float sz, u32 scroll) {
     u32 st = same_state ? last_list : 0, now = state_of(DOME(sx, sy, sz, state) ? dome_state(state) : state), l = light_of(lit); float u = 0, w = 0; if (scroll >= BASE && scroll < RAM_TOP + D) { u = ((float *)scroll)[12]; w = ((float *)scroll)[13]; }
     if (st == now && l == last_l && same_matrix && m == last_m && sx == last_scale[0] && sy == last_scale[1] && sz == last_scale[2] && u == last_u && w == last_v) return 1;
-    if (echo_now) echo_head(DOME(sx, sy, sz, state) ? dome_state(state) : state, lit);
     u32 *p = record(R_HEAD, W_HEAD, O_HEAD); if (!p) return 0; float *f = (float *)p; same_matrix = 1; last_m = m; last_l = l;
     p[1] = now; p[2] = l; f[3] = last_u = u; f[4] = last_v = w; f[5] = last_scale[0] = sx; f[6] = last_scale[1] = sy; f[7] = last_scale[2] = sz; for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) f[8 + i * 3 + k] = m[i * 4 + k]; return 1;
 }
@@ -209,7 +197,7 @@ static void draw(u32 prim, u32 type, u32 n, const void *index, const void *v, co
 static void projection(void) { u32 *p = record(R_PROJ, 17, O_PROJ); if (p) memcpy(p + 1, proj, 64); }
 
 /* ---------- drawing ---------- */
-int fixed_set; static int cur_prim; static void *pool(u32 n) { n = (n + 15) & ~15u; if (echo_now) { void *p = echo_pool(n); if (p) return p; } if (pool_n + n > POOL_BYTES) { if (n_drop < 25) say("dropped %u bytes, pool %u, fixed %d prim %d\n", (unsigned)n, (unsigned)pool_n, fixed_set, cur_prim); n_drop++; return 0; } void *p = pools[frame_no & 1] + pool_n; pool_n += n; return p; }
+int fixed_set; static int cur_prim; static void *pool(u32 n) { n = (n + 15) & ~15u; if (pool_n + n > POOL_BYTES) { if (n_drop < 25) say("dropped %u bytes, pool %u, fixed %d prim %d\n", (unsigned)n, (unsigned)pool_n, fixed_set, cur_prim); n_drop++; return 0; } void *p = pools[frame_no & 1] + pool_n; pool_n += n; return p; }
 static void quads(int type, int size, int n, u8 *v, const float *lo, const float *hi) { /* four corners each, in strip order; the indices are always the same */
     static u16 same[2048 * 6]; static int made; if (n > 65535) n = 65532; u16 *ix = same; int fill = n; if (n <= 8192) { fill = made ? 0 : 8192; made = 1; } else if (!(ix = pool(n / 4 * 12))) return;
     for (int i = 0, k = 0; i + 3 < fill; i += 4) { ix[k++] = i; ix[k++] = i + 1; ix[k++] = i + 2; ix[k++] = i + 2; ix[k++] = i + 1; ix[k++] = i + 3; }
@@ -354,7 +342,7 @@ typedef struct { u32 key[8], lit, count, first, made; float scale[3]; u32 pad; }
 #define NGEO 1024
 #define NSTRIP 3072
 static Geo *geos; static Strip *strips; static u32 n_strips, n_fastdraw, n_slowgeo; static int rec_n = -1; static Strip rec[16]; static float rec_scale[3];
-static void geo_clear(void) { echo_gen++; if (geos) memset(geos, 0, NGEO * sizeof *geos); n_strips = 0; }
+static void geo_clear(void) { if (geos) memset(geos, 0, NGEO * sizeof *geos); n_strips = 0; }
 static void rec_add(const Kept *k, u32 type, float sx, float sy, float sz) {
     if (rec_n >= 16 || k->changes > 3) { rec_n = 17; return; } Strip *b = rec + rec_n++; b->v = k->v; b->n = k->n; b->type = type; rec_scale[0] = sx; rec_scale[1] = sy; rec_scale[2] = sz;
     for (int i = 0; i < 3; i++) { b->c[i] = (k->lo[i] + k->hi[i]) * 0.5f; b->e[i] = k->hi[i] - b->c[i]; } b->c[3] = 1; b->e[3] = 0;
@@ -454,38 +442,16 @@ static int run_add(u32 shape, const u32 *tbl, u32 h_mat, u32 h_geo) {
     if (run_n && (run_n == NRUN || run_lit != k->pad || (run_geo != k && memcmp(run_geo->scale, k->scale, 12)))) run_end(); run_geo = k; run_lit = k->pad;
     u32 *e = run[run_n++]; e[0] = mats[h].list; e[1] = (u32)(strips + k->first); e[2] = k->count; run_strips += k->count; state = st; return 1;
 }
-static int echo_again(u32 shape) {                             /* 1: written again */
-    u32 h = (shape >> 4 ^ shape >> 13) & 511; if (echo_marks[h].shape != shape || echo_marks[h].pic != frame_no || echo_off > 0) return 0;
-    if (echo_off < 0) { SceUID o = sceIoOpen("noecho.txt", PSP_O_RDONLY, 0); echo_off = o >= 0; if (o >= 0) sceIoClose(o); u32 *w = 0; if (!echo_off) { echo = gx_alloc(NECHO * sizeof *echo); w = gx_alloc(NECHO * ECHO_WORDS * 4); }
-        if (!w) { echo_off = 1; return 0; } memset(echo, 0, NECHO * sizeof *echo); for (int i = 0; i < NECHO; i++) echo[i].w = w + i * ECHO_WORDS; }
-    u32 i = (shape >> 4 ^ shape >> 12) & (NECHO - 1); Echo *e = 0, *old = echo + i; for (int t = 0; t < 12; t++, i = (i + 1) & (NECHO - 1)) { Echo *k = echo + i; if (k->shape == shape && !memcmp(k->m, model, 64)) { e = k; break; } if (k->made < old->made) old = k; }
-    if (!e) { e = old; if (e->shape && frame_no - e->made < 3) return 0; e->shape = shape; memcpy(e->m, model, 64); e->gen = 0; }
-    if (!echo_marks[h].again || e->gen != echo_gen || frame_no - e->made > 4) {      /* the long way, and noted */
-        e->side ^= 1; if (e->need > e->cap[e->side]) { gx_free(e->mem[e->side]); e->mem[e->side] = gx_alloc(e->need); e->cap[e->side] = e->mem[e->side] ? e->need : 0; }
-        e->gen = e->used = e->need = e->heads = 0; echo_now = e; echo_from = sp; echo_draws = n_draw; same_matrix = 0; return 0;
-    }
-    n_echo++; n_draw += e->draws; const u32 *q = e->w, *end = q + e->words; int hd = 0;
-    while (q < end) {
-        u32 kind = *q & 255, len = *q >> 8, *p = record(kind, len, kind == R_HEAD ? O_HEAD : kind == R_STRIPS ? O_DRAW * q[2] : O_DRAW); if (!p) break;
-        memcpy(p + 1, q + 1, len * 4 - 4); if (kind == R_HEAD) { p[1] = state_of(e->st[hd]); p[2] = light_of(e->lit[hd]); hd++; } q += len;
-    }
-    state = e->state; same_matrix = 0; return 1;
-}
-static void echo_end(void) {
-    Echo *e = echo_now; if (!e) return; echo_now = 0; u32 n = sp - echo_from, ok = n <= ECHO_WORDS && e->used == e->need && e->heads <= 2; e->made = frame_no;
-    for (const u32 *q = echo_from; ok && q < sp; q += *q >> 8) { u32 k = *q & 255; if (k != R_HEAD && k != R_STRIPS && k != R_DRAW && k != R_BOXDRAW) ok = 0; }
-    if (!ok) { n_echo_not++; return; } memcpy(e->w, echo_from, n * 4); e->words = n; e->draws = n_draw - echo_draws; e->state = state; e->gen = echo_gen; n_echo_made++;
-}
 u32 n_direct(u32 vis, u32 node) {
     static u32 h_shape, h_mat, h_geo; if (!h_geo) { h_shape = hot_addr(0x3cabc0); h_mat = hot_addr(0x3cddb0); h_geo = hot_addr(0x3cd0d8); }
     u32 s = vis ? vis - 4 : 0, list = W32(node, 20), n = W32(list, 24), r = 0, use = !run_off && geos && in_frame && !W32(s, 132); const u32 *q = (const u32 *)(list + 64), *tbl = *(u32 **)(vis + 24); B8(s, 164) = 1;
     for (u32 i = 0; i < n; i++) {
         u32 c = q[i], h = tbl[*(u16 *)(c + 6)]; if (h == h_shape && use && run_add(c, tbl, h_mat, h_geo)) continue;
-        n_run_not += h == h_shape; run_end(); if (use && echo_again(c)) continue;
+        n_run_not += h == h_shape; run_end();
 #ifdef DRAWTIME
         u32 t0 = sceKernelGetSystemTimeLow(), d0 = n_draw, sm = B8(c, 7) || 1 ? W32(c, 56) : 0, sg = W32(c, 52), x = h == h_shape && sm ? tbl[*(u16 *)(sm + 6)] : 0, y = h == h_shape && sg ? tbl[*(u16 *)(sg + 6)] : 0;
 #endif
-        r = node_call(vis, c, h); echo_end();
+        r = node_call(vis, c, h);
 #ifdef DRAWTIME
         { extern u32 orig_addr(u32); static struct { u32 h, x, y, n, us, d; } k[48]; int j = 0; while (j < 47 && k[j].h && !(k[j].h == h && k[j].x == x && k[j].y == y)) j++; k[j].h = h; k[j].x = x; k[j].y = y; k[j].n++; k[j].us += sceKernelGetSystemTimeLow() - t0; k[j].d += n_draw - d0;
           static u32 pic; if (pic != frame_no) { pic = frame_no; if (frame_no % 200 == 0) { say("DRAWTIME %u:", (unsigned)frame_no); for (j = 0; j < 48; j++) if (k[j].us > 4000) say(" %06x/%06x/%06x %u.%u n %u.%02u ms %u draws;", (unsigned)orig_addr(k[j].h - D), (unsigned)(k[j].x ? orig_addr(k[j].x - D) : 0), (unsigned)(k[j].y ? orig_addr(k[j].y - D) : 0), (unsigned)k[j].n / 200, (unsigned)k[j].n / 20 % 10, (unsigned)k[j].us / 200000, (unsigned)k[j].us / 2000 % 100, (unsigned)k[j].d / 200); say("\n"); memset(k, 0, sizeof k); say("SLOW in 200 pictures: dome %u, other geometry %u, not fixed %u, unknown %u, its turn %u, old %u, changed %u\n", (unsigned)slow_why[0], (unsigned)slow_why[1], (unsigned)slow_why[2], (unsigned)slow_why[3], (unsigned)slow_why[4], (unsigned)slow_why[5], (unsigned)slow_why[6]); memset(slow_why, 0, sizeof slow_why); } } }
@@ -623,7 +589,7 @@ void gx_begin(Frame *f, Ctx *c) {
         if (me_check) { check_mem = gx_alloc(OUT_BYTES); say("check of the Media Engine: %s\n", check_mem ? "on" : "no memory"); } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES + SKIN_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); geos = gx_alloc(NGEO * sizeof *geos); strips = gx_alloc(NSTRIP * sizeof *strips); if (!strips) geos = 0; geo_clear(); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
         sceGuInit(); sceGuSetCallback(GU_CALLBACK_FINISH, ge_done); sceGuStart(GU_DIRECT, lists[0]); sceGuDispBuffer(W, H, 0, 512); sceGuFinish(); sceGuSync(0, 0); sceGuDisplay(GU_TRUE); }
     fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_matrix = 0; light_list[0] = light_list[1] = 0;
-    if (cache_full) { sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); if (skins) memset(skins, 0, NSKIN * sizeof *skins); skin_n = 0; cache_full = 0; n_flush++; echo_gen++; }
+    if (cache_full) { sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); if (skins) memset(skins, 0, NSKIN * sizeof *skins); skin_n = 0; cache_full = 0; n_flush++; }
     sceGuStart(GU_SEND, lists[frame_no & 1]); sceGuDrawBuffer(GU_PSM_5650, (void *)(frame_no % 3 * FB_SIZE), 512); sceGuDepthBuffer((void *)(3 * FB_SIZE), 512);
     sceGuOffset(2048 - W / 2, 2048 - H / 2); sceGuViewport(2048, 2048, W, H); sceGuDepthRange(65535, 0); sceGuScissor(0, 0, W, H); sceGuEnable(GU_SCISSOR_TEST); sceGuEnable(GU_CLIP_PLANES); sceGuEnable(GU_BLEND); sceGuEnable(GU_DITHER); { static const ScePspIMatrix4 dm = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}}; sceGuSetDither(&dm); } sceGuShadeModel(GU_SMOOTH);
     sceGuDisable(GU_CULL_FACE); sceGuDisable(GU_FOG); sceGuDisable(GU_LIGHTING); sceGuColorMaterial(GU_AMBIENT | GU_DIFFUSE); sceGuDepthMask(GU_FALSE); sceGuClearColor(clear_colour); sceGuClearDepth(0); sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
@@ -682,7 +648,6 @@ void gx_end(Frame *f, Ctx *c) {
 }
 u32 gx_pictures(void) { return n_full; }
 void gx_report(void) {
-    say("echoes: %u written again, %u made, %u not possible\n", (unsigned)n_echo, (unsigned)n_echo_made, (unsigned)n_echo_not);
     say("Media Engine: %u pictures, waited for it %u us each, at most %u; %u words of commands in all; checked %u, different %u\n", (unsigned)me_pics, (unsigned)(me_pics ? me_waits / me_pics : 0), (unsigned)me_wait_max, (unsigned)n_words, (unsigned)n_check, (unsigned)n_differ);
     prof_end();
 #ifdef WHY

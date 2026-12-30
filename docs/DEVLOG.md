@@ -177,6 +177,10 @@
   and a green barrel away.
 * Particles have no sphere, so all of them were drawn: 40 % of 48 sets a picture were outside the view. They are left out for three pictures at a time.
 * Meshes marked as fixed by the game are looked at every 16th picture instead of every 8th.
-* Displays at rest: the finished records are written again in 3 of 4 pictures (`Echo` in gfx.c). Gains 0.7 ms, less than hoped. The same for moving displays (names, sparks) with
-  the present matrix gained nothing and gave wrong textures: taken back.
-* Together 31.6 -> 28.2 ms of work a picture on average; 394 -> 163 of 1,190 pictures over 33 ms. Left: the first two seconds, three seconds after an explosion, single pictures of 50-95 ms.
+* Displays at rest: writing their finished records again in 3 of 4 pictures gained 0.7 ms, but parts of the displays went missing or showed a wrong texture as soon as malloc
+  handed out other addresses. The reason was not found; taken out again. The same for moving displays gained nothing.
+* Together (still with the display records) 31.6 -> 28.2 ms of work a picture on average; 394 -> 163 of 1,190 pictures over 33 ms. Left: the first two seconds, three seconds after an explosion, single pictures of 50-95 ms.
+* Nodes with a matrix (4343c8) are multiplied by the VFPU and entered directly, their class is asked for once: with this and the bounded malloc, and without the display
+  records, 25.9 ms on average, 102 pictures over 33 ms.
+* A run of 230 s with another seed (`seed.txt` 777, still with the display records and the old nodes) is much heavier: 35.2 ms on average, 3,738 of 5,289 pictures over 33 ms,
+  up to 690 draws. The usual test match is too light to judge by; measure both.

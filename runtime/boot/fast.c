@@ -46,26 +46,6 @@ u32 fast_1f05f0(Frame *f, Ctx *c) { u32 t = f->r[4]; tree_mark(t, 0); normals(t)
 u32 fast_1f3e10(Frame *f, Ctx *c) { normals(f->r[4]); return 0; }
 u32 fast_1f3ed8(Frame *f, Ctx *c) { u32 t = f->r[4]; tree_mark(t, 0); tests(f, t, 0x1e4700, 0); return 0; }
 
-/* ---------- scene graph: 4343c8(visitor, node), a node with its own 4x3 matrix ---------- */
-#ifdef DRAWLOG
-static u32 visit(u32 vis, u32 ch, const u32 *tbl);
-#endif
-u32 fast_node(Frame *f, Ctx *c) {
-    n_nodes++;
-    u32 vis = f->r[4], ob = f->r[5]; u32 s = vis ? vis - 4 : 0; float m[16] __attribute__((aligned(16))); const float *a = (float *)(ob + 20), *p = *(float **)(s + 56);
-    for (int i = 0; i < 4; i++, a += 3) for (int k = 0; k < 4; k++) m[i * 4 + k] = a[0] * p[k] + a[1] * p[4 + k] + a[2] * p[8 + k] + (i == 3 ? p[12 + k] : 0);
-    u32 io[13] = {0}; u32 cl = *(u32 *)ob; io[0] = ob; io[1] = cl; io[12] = f->r[28]; game_call(*(u32 *)(cl + 20), io);
-    if (io[0] == 0x5b2bf0 + D) { const float *z = (float *)(ob + 72); m[0] = z[0]; m[1] = m[2] = 0; m[4] = 0; m[5] = z[1]; m[6] = 0; m[8] = m[9] = 0; m[10] = z[2]; }
-    u32 old = *(u32 *)(s + 56), r = 0; *(u32 *)(s + 56) = (u32)m; ++*(u32 *)(s + 48);
-    u32 list = *(u32 *)(*(u32 *)(s + 24) + 44); u32 *q = (u32 *)(list + 64), *e = q + *(u32 *)(list + 24);
-    for (; q != e; q++) { u32 ch = *q;
-#ifdef DRAWLOG
-        r = visit(vis, ch, *(u32 **)(vis + 24)); if ((s32)r < 0) break; r = 0; continue;
-#endif
-        memset(io, 0, sizeof io); io[0] = vis; io[1] = ch; io[12] = f->r[28]; game_call((*(u32 **)(vis + 24))[*(u16 *)(ch + 6)], io); if ((s32)io[0] < 0) { r = io[0]; break; } }
-    *(u32 *)(s + 56) = old; ++*(u32 *)(s + 48); return r;
-}
-
 /* ---------- the scene graph's small, hot functions. They are entered directly by the game's calls (quick[] in hooks.c). ---------- */
 extern u32 node_call(u32 a, u32 b, u32 fn);
 #define W32(a, o) (*(u32 *)((a) + (o)))
@@ -132,6 +112,18 @@ u32 n_matrix(u32 vis, u32 node) {                                               
     u32 s = vis ? vis - 4 : 0; asm volatile("lv.q C000, 0(%0)\n lv.q C010, 16(%0)\n lv.q C020, 32(%0)\n lv.q C030, 48(%0)\n lv.q C100, 112(%1)\n lv.q C110, 128(%1)\n lv.q C120, 144(%1)\n lv.q C130, 160(%1)\n vzero.s S103\n vzero.s S113\n vzero.s S123\n vone.s S133\n"
         " vtfm4.q C200, E000, C100\n vtfm4.q C210, E000, C110\n vtfm4.q C220, E000, C120\n vtfm4.q C230, E000, C130\n sv.q C200, 48(%1)\n sv.q C210, 64(%1)\n sv.q C220, 80(%1)\n sv.q C230, 96(%1)" : : "r"(W32(s, 56)), "r"(node) : "memory");
     return n_culled(vis, node);
+}
+/* 4343c8: a node with its own 4x3 matrix (+20, only 4-byte aligned). One class of nodes (5b2bf0) always faces the view and has only a scale (+72); a table of virtual
+   functions always belongs to the same class, so the class is asked for once. */
+u32 n_node(u32 vis, u32 node) {
+    static struct { u32 vt, flat; } known[16]; float m[16] __attribute__((aligned(16))); n_nodes++;
+    u32 s = vis ? vis - 4 : 0, vt = W32(node, 0), old = W32(s, 56), r;
+    asm volatile("lv.q C000, 0(%0)\n lv.q C010, 16(%0)\n lv.q C020, 32(%0)\n lv.q C030, 48(%0)\n lv.s S100, 20(%1)\n lv.s S101, 24(%1)\n lv.s S102, 28(%1)\n lv.s S110, 32(%1)\n lv.s S111, 36(%1)\n lv.s S112, 40(%1)\n"
+        " lv.s S120, 44(%1)\n lv.s S121, 48(%1)\n lv.s S122, 52(%1)\n lv.s S130, 56(%1)\n lv.s S131, 60(%1)\n lv.s S132, 64(%1)\n vzero.s S103\n vzero.s S113\n vzero.s S123\n vone.s S133\n"
+        " vtfm4.q C200, E000, C100\n vtfm4.q C210, E000, C110\n vtfm4.q C220, E000, C120\n vtfm4.q C230, E000, C130\n sv.q C200, 0(%2)\n sv.q C210, 16(%2)\n sv.q C220, 32(%2)\n sv.q C230, 48(%2)" : : "r"(old), "r"(node), "r"(m) : "memory");
+    u32 h = vt >> 4 & 15; if (known[h].vt != vt) { known[h].flat = node_call(node, vt, W32(vt, 20)) == 0x5b2bf0 + D; known[h].vt = vt; }
+    if (known[h].flat) { const float *z = (float *)(node + 72); m[0] = z[0]; m[1] = m[2] = 0; m[4] = 0; m[5] = z[1]; m[6] = 0; m[8] = m[9] = 0; m[10] = z[2]; }
+    W32(s, 56) = (u32)m; ++W32(s, 48); r = children(vis, W32(W32(s, 24), 44)); W32(s, 56) = old; ++W32(s, 48); return r;
 }
 /* Which animated figures were drawn (or seen by any view) lately: written here, read by n_figure */
 extern u32 pic_no; static struct { u32 node, pic, me, posed, part; } figs[256]; extern u32 part_now;
@@ -416,7 +408,6 @@ extern u32 n_part_rests, n_part_lost; static u32 ground_pic;
 #define FIRST_PART 16
 static Part *parts; static u32 part_len[160], len_pic, len_block, len_at;      /* length of the 141 lists; right as long as no entry has been made since */
 static u32 lists_of(u32 s) { u32 n = (W32(s, 296) - W32(s, 292)) / 16; return n <= 160 ? n : 0; }
-extern void echo_mark(u32 shape, int again);     /* gfx.c */
 static void part_note(u32 s, Part *p) {
     static Item it[48]; static float m[48][16]; static u32 mask[48]; u32 n = 0, nm = 0, seen[48], lists = lists_of(s), same; if (!lists) { p->ok = p->still = 0; return; }
     for (u32 id = 0; id < lists; id++) {
@@ -429,7 +420,7 @@ static void part_note(u32 s, Part *p) {
     same = p->ok && n == p->n && nm == p->nm && !memcmp(it, p->it, n * sizeof *it); p->visits++; p->still++;
     if (!same) { u32 w = 0; if (n != p->n) w = 0; else for (u32 i = 0; i < n && !w; i++) { const Item *a = it + i, *b = p->it + i; w = a->list != b->list ? 1 : a->shape != b->shape ? 2 : a->state != b->state ? 3 : a->depth != b->depth ? 4 : a->geo != b->geo ? 5 : a->mat != b->mat ? 6 : a->m != b->m || a->view != b->view || a->top != b->top ? 7 : 0; } p->why[w]++; }
     if (!same) { p->other++; p->still = 0; } else if (memcmp(m, p->m, nm * 64)) { p->moved++; p->still = 0; }
-    memcpy(p->it, it, n * sizeof *it); memcpy(p->m, m, nm * 64); memcpy(p->mask, mask, nm * 4); p->n = n; p->nm = nm; p->ok = 1; if (p->still >= 2 && pic_no - ground_pic <= 1) for (u32 i = 0; i < n; i++) echo_mark(it[i].shape, 0);
+    memcpy(p->it, it, n * sizeof *it); memcpy(p->m, m, nm * 64); memcpy(p->mask, mask, nm * 4); p->n = n; p->nm = nm; p->ok = 1;
 }
 void parts_report(void) {
     extern void say(const char *, ...); if (!parts) return; say("parts: %u rested, %u changed meanwhile (shapes, matrices, us; of 100 visits: moved, other shapes):", (unsigned)n_part_rests, (unsigned)n_part_lost); n_part_rests = n_part_lost = 0;
@@ -455,7 +446,7 @@ static int part_again(u32 s, Part *p) {
     W32(s, 52) = ~0u;                                          /* whoever comes next has to bring a matrix along */
     for (u32 i = 0; i < p->n; i++) {
         const Item *t = p->it + i; u32 b = W32(s, 244), q, v = 0; if (b && 16 < W32(b, 8) - W32(b, 12)) { q = W32(b, 12); W32(b, 12) = q + 16; } else q = node_call(s + 240, 16, h_record); while (view[v] != t->view) v++;
-        W32(q, 0) = t->state; W32(q, 4) = t->shape; W32(q, 8) = t->depth; W32(q, 12) = t->top | idx[v] << 16 | (base + t->m); u32 l = W32(s, 292) + t->list * 16, e = W32(l, 4); *(u32 *)e = q; W32(l, 4) = e + 4; echo_mark(t->shape, 1);
+        W32(q, 0) = t->state; W32(q, 4) = t->shape; W32(q, 8) = t->depth; W32(q, 12) = t->top | idx[v] << 16 | (base + t->m); u32 l = W32(s, 292) + t->list * 16, e = W32(l, 4); *(u32 *)e = q; W32(l, 4) = e + 4;
     }
     return 1;
 }
