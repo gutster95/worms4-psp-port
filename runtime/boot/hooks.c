@@ -306,6 +306,11 @@ u32 task_timed(u32 task, u32 time, u32 fn) {
     extern u32 node_call(u32, u32, u32); u32 a = original(fn - D), i = 0; while (i < ntm && tm[i].a != a) i++; if (i == ntm) { if (ntm == NT) i = 0; else tm[ntm++].a = a; }
     u32 t = sceKernelGetSystemTimeLow(), r = node_call(task, time, fn); tm[i].us += sceKernelGetSystemTimeLow() - t; tm[i].n++; return r;
 }
+/* the timed functions of a single picture, if it took longer than 45 ms */
+void time_picture(u32 us, u32 draws) {
+    static u32 last[NT], lines; if (!ntm) return; int slow = us > 45000 && draws > 150 && lines < 300; if (slow) { lines++; extern u32 pic_no; say("LONG %u: %u ms, %u draws:", (unsigned)pic_no, (unsigned)us / 1000, (unsigned)draws); }
+    for (u32 i = 0; i < ntm; i++) { u32 v = tm[i].us, d = v >= last[i] ? v - last[i] : v; last[i] = v; if (slow && d > 900) say(" %x %u.%u", (unsigned)tm[i].a, (unsigned)d / 1000, (unsigned)d / 100 % 10); } if (slow) say("\n");
+}
 u32 time_leave(void) { u32 t = sceKernelGetSystemTimeLow(), i = tm_id[--tm_d]; if (tm_key[tm_d]) { u32 k = 0; while (k < 127 && by_arg[k].key && by_arg[k].key != tm_key[tm_d]) k++; by_arg[k].key = tm_key[tm_d]; by_arg[k].us += t - tm_t[tm_d]; by_arg[k].n++; } if (!--tm[i].deep) tm[i].us += t - tm_t[tm_d]; return tm_ra[tm_d]; }
 void time_report(u32 pictures) {
     static u32 turn; if (!ntm) return; say("times:"); if (ntm == NT) say(" (list full)"); for (u32 i = 0; i < ntm; i++) { u32 v = tm[i].us / pictures; if (v < 20) { tm[i].us = tm[i].n = 0; continue; } say(" %06x %u.%02u ms (%u)", (unsigned)tm[i].a, (unsigned)v / 1000, (unsigned)v % 1000 / 10, (unsigned)(tm[i].n / pictures)); tm[i].us = tm[i].n = 0; } say("\n"); tm_chain = turn++ % ntm;
