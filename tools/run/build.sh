@@ -1,0 +1,5 @@
+#!/bin/bash
+# Usage (inside WSL): build.sh <directory below runtime/>  -> copies the PRX to build/host
+export PSPDEV=/opt/pspdev PATH=/opt/pspdev/bin:/usr/bin:/bin
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT/runtime/$1" && make -j8 2>&1 | tail -60 && ls ./*.prx && cp ./*.prx "$ROOT/build/host/"; [ -f EBOOT.PBP ] && mkdir -p "$ROOT/build/eboot/$1" && cp EBOOT.PBP "$ROOT/build/eboot/$1/"; true

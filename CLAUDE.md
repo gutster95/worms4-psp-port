@@ -1,0 +1,37 @@
+# CLAUDE.md
+Worms 4: Mayhem (PS2 PAL, SLES-530.96) -> PSP by in-place binary translation (R5900 -> Allegrex). Sibling ports by the
+same author: GT2, NFS3 (PS1 recompilation), NFS Porsche. Repo: github.com/gutster95/worms4-psp-port.
+
+## Rules
+* Code, comments, docs and commits in English; talk German with the user.
+* Never commit game data or anything made from it: `ISO/`, `disc/`, `build/`, `emu/` are ignored. No game scripts,
+  textures, screenshots or disassembly listings either. Check `git status` before every commit.
+* The real PSP is the truth. PPSSPP hides bugs (foreign stack pointers, caches) and is far too fast.
+* Order for every change: PC comparison (`diffcmp.sh`) -> PPSSPP -> real PSP. Always with the watchdog (`seconds.txt`).
+* Measure first, then optimise; judge by the worst frame (33.3 ms). Keep docs/DEVLOG.md and docs/ARCHITECTURE.md current.
+* The FPS counter looks like in the other ports: small white number, top right. Do not restyle it.
+* No absolute user paths, e-mail addresses or other private details in committed files.
+
+## Goals of the user
+Constant 30 fps on the real PSP and good controls first, with the Media Engine used for offloading. Then: sound, saves as
+real PSP savegames (savedata utility), the PSP on-screen keyboard for text fields, short loading times, all data repacked
+for the PSP by a converter on the PC, 16:9.
+
+## Commands (Git Bash on Windows, from the project root)
+* `bash tools/run/full.sh`: translate again (stage 1 + 2, about 26 s) -> `build/stage1/image.bin`, `stubs.bin`, copied to `build/host`
+* `bash tools/run/pic.sh 62`: build the loader, run in PPSSPP, collect log (`build/boot.log`) and pictures (`build/shots.png`)
+* `bash tools/run/psp.sh w4boot 75`: run on the PSP through PSPLink; log in `build/host/results.txt`
+* `bash tools/run/psp_prof.sh <run s> <start s> <sampling s> <name>`: the same with the sampling profiler (`runtime/samp`);
+  evaluate again with `python -I tools/analysis/samp.py build/samples_<name>.raw 40 <from s> <to s>`
+* `bash tools/run/diffcmp.sh`: original against translation on the PC for the functions in `build/funcs.txt`; compares the
+  image in `build/before` with the new one and lists what got worse. About 270 of 929 differ in both because the test
+  feeds garbage pointers.
+* Inside WSL (`GT2PSPDev`, toolchain `/opt/pspdev`): `tools/run/ranges.sh <hex start>:<hex length>` prints original code
+
+`seconds.txt` (run time of the watchdog) and `keys.txt` (scripted buttons: picture, button mask, length) lie next to the
+program: `build/host` for the PSP, `emu/ppsspp/memstick/PSP/GAME/W4_boot` for PPSSPP. `nofps.txt` hides the FPS counter,
+`slow.txt` leaves out the functions rewritten in C.
+
+## PSPLink
+Version 4.0.1 on both sides. Start `usbhostfs_pc` WITHOUT `-n` (daemon mode dies silently on Windows); `psp.sh` does this.
+A frozen PSP (no answer to `pspsh -e ver`) has to be restarted by the user.

@@ -1,0 +1,30 @@
+# --- Copyrighted game data and everything made from it: NEVER commit ---
+/ISO/
+/disc/
+/build/
+/output/
+/extracted*/
+*.iso
+*.ISO
+*.bin
+*.BIN
+*.raw
+*.xom
+*.xan
+*.LUA
+*.lua
+*.PAK
+*.zip
+*.ZIP
+*.png
+# --- Emulator, PSPLink and other downloaded programs ---
+/emu/
+# --- Build artefacts ---
+*.o
+*.a
+*.elf
+*.prx
+EBOOT.PBP
+PARAM.SFO
+__pycache__/
+*.pyc

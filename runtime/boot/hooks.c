@@ -1,0 +1,213 @@
+/* PS2 library functions replaced by PSP code: IOP remote calls (SIF RPC) and files. */
+#include "boot.h"
+#include <string.h>
+#include <stdio.h>
+#include <ctype.h>
+#include <strings.h>
+#define HOOK_CODE (STUBS + 0x1f0000)
+typedef u32 (*Hook)(Frame *, Ctx *);
+static u32 stack_arg(Frame *f, int n) { return ((u32 *)f->r[29])[n]; }
+static struct { u32 client, id; } bound[64]; static int nbound;
+static u32 server_of(u32 client) { for (int i = nbound - 1; i >= 0; i--) if (bound[i].client == client) return bound[i].id; return 0; }
+static u32 h_zero(Frame *f, Ctx *c) { return 0; }
+static u32 h_one(Frame *f, Ctx *c) { return 1; }
+static void o_luaset(Frame *f, Ctx *c) { static int n; if (f->r[21] && n++ < 60) say("object lua text '%.30s' type %x\n", (char *)f->r[21], (unsigned)*(u32 *)f->r[18] - D); }
+static void o_tr(Frame *f, Ctx *c) { static u32 seen[16], n[16]; u32 ra = f->r[31] - D; for (int i = 0; i < 16; i++) { if (!seen[i]) seen[i] = ra; if (seen[i] == ra) { if (n[i]++ < 3) say("object lua entry ra %x a1 %x a2 %x\n", (unsigned)ra, (unsigned)f->r[5], (unsigned)f->r[6]); return; } } }
+static u32 h_team(Frame *f, Ctx *c) { *(u8 *)(f->r[4] + 299) = f->r[5]; static int n; if (n++ < 40) { say("object team set %08x = %x ra %x stack", (unsigned)f->r[4], (unsigned)f->r[5], (unsigned)(f->r[31] - D)); u32 *s = (u32 *)f->r[29]; for (int i = 0, k = 0; i < 200 && k < 8; i++) if (s[i] >= 0x100000 + D && s[i] < 0x58d000 + D && !(s[i] & 3)) { say(" %x", (unsigned)(s[i] - D)); k++; } say("\n"); } return f->r[2]; }
+static u32 h_two(Frame *f, Ctx *c) { return 2; }
+static u32 h_module(Frame *f, Ctx *c) { static u32 id = 1; say("IOP module %.80s\n", (char *)f->r[4]); return id++; }
+static u32 h_bind(Frame *f, Ctx *c) {                         /* sceSifBindRpc(client, id, mode) */
+    u32 *cl = (u32 *)f->r[4]; int i; for (i = 0; i < nbound && bound[i].client != f->r[4]; i++); if (i < 64) { bound[i].client = f->r[4]; bound[i].id = f->r[5]; if (i == nbound) nbound++; }
+    cl[9] = f->r[5] | 1; say("RPC bind %08x from ra %06x\n", (unsigned)f->r[5], (unsigned)(f->r[31] - D)); return 0;
+}
+/* CD/DVD: the sectors come from files of the user's disc */
+static const struct { const char *name; u32 lbn, size; } disc[] = { {"DATA.ZIP", 678355, 114437033}, {"DEFAULT.CFG", 734233, 17}, {"LOCAL.CFG", 734234, 67}, {"SYSTEM.CNF", 737839, 56} };
+#define ND (int)(sizeof disc / sizeof *disc)
+static int read_sectors(u32 lbn, u32 n, char *to) {
+    static SceUID iso; if (!iso) iso = sceIoOpen("disc/disc.iso", PSP_O_RDONLY, 0);        /* development: the whole image; later the repacked data */
+    if (iso > 0) { sceIoLseek32(iso, lbn * 2048, PSP_SEEK_SET); return sceIoRead(iso, to, n * 2048); }
+    for (int i = 0; i < ND; i++) { u32 cnt = (disc[i].size + 2047) / 2048; if (lbn < disc[i].lbn || lbn >= disc[i].lbn + cnt) continue;
+        static SceUID fd[ND]; char p[64]; if (!fd[i]) { snprintf(p, sizeof p, "disc/%s", disc[i].name); fd[i] = sceIoOpen(p, PSP_O_RDONLY, 0); } if (fd[i] < 0) return -1;
+        memset(to, 0, n * 2048); sceIoLseek32(fd[i], (lbn - disc[i].lbn) * 2048, PSP_SEEK_SET); return sceIoRead(fd[i], to, n * 2048); }
+    return -1;
+}
+static u32 cd_reads, cd_log[40][3], cd_logn;
+static void cd_note(u32 lbn, u32 n) {                          /* joined runs of reads: start, sectors, time */
+    static u32 next; cd_reads += n; if (lbn != next || !cd_logn) { u32 *r = cd_log[cd_logn++ % 40]; r[0] = lbn; r[1] = 0; r[2] = sceKernelGetSystemTimeLow() / 1000; } cd_log[(cd_logn - 1) % 40][1] += n; next = lbn + n;
+}
+void cd_report(void) { say("sectors read %u, last runs:", (unsigned)cd_reads); for (u32 i = cd_logn > 40 ? cd_logn - 40 : 0; i < cd_logn; i++) say(" %u+%u@%u", (unsigned)cd_log[i % 40][0], (unsigned)cd_log[i % 40][1], (unsigned)cd_log[i % 40][2]); say("\n"); }
+static void cd_service(u32 id, u32 fn, u32 *send, u32 ss, u32 *recv, u32 rs) {
+    static int n; u32 ans = 1;
+    if (id == 0x8000059a) ans = 2;                              /* disc ready: complete */
+    else if (id == 0x80000597) {                                /* search file: file record, path, destination */
+        char *q = 0; for (u32 i = 0; i + 4 < ss; i++) if (((char *)send)[i] == '\\') { q = (char *)send + i + 1; break; }
+        u32 to = send[ss / 4 - 1]; ans = 0; if (n++ < 20) say("  search %.80s, destination %08x, size %x\n", q ? q : "?", (unsigned)to, (unsigned)ss);
+        for (int i = 0; q && i < ND; i++) { int l = strlen(disc[i].name); if (strncasecmp(q, disc[i].name, l) || (q[l] && q[l] != ';')) continue;
+            u32 *r = (u32 *)((to & 0x0fffffff)); if ((u32)r < BASE) break; memset(r, 0, 32); r[0] = disc[i].lbn; r[1] = disc[i].size; strcpy((char *)(r + 2), disc[i].name); ans = 1; }
+    } else if (id == 0x80000595 && fn == 1) { cd_note(send[0], send[1]); int k = read_sectors(send[0], send[1], (char *)(send[2] & 0x0fffffff)); if (n++ < 12 || 0) say("  sectors %u + %u -> %08x: %d\n", (unsigned)send[0], (unsigned)send[1], (unsigned)send[2], k); }
+    if (recv && rs >= 4) recv[0] = ans;
+}
+static u32 h_call(Frame *f, Ctx *c) {                         /* sceSifCallRpc(client, fn, mode, send, ssize, recv, rsize, endfunc, endarg) */
+    u32 id = server_of(f->r[4]), fn = f->r[5], send = f->r[7], ss = f->r[8], recv = f->r[9], rs = f->r[10], end = f->r[11], arg = stack_arg(f, 0); static int n;
+    if (id != 0x80000595 && n++ < 90) { say("RPC %08x fn %x send %x recv %x from ra %06x:", (unsigned)id, (unsigned)fn, (unsigned)ss, (unsigned)rs, (unsigned)(f->r[31] - D));
+        for (int i = 0; i < 4 && i * 4 < (int)ss; i++) { say(" %08x", (unsigned)((u32 *)send)[i]); } say("\n"); }
+    if (recv && rs && rs < 0x100000) memset((void *)recv, 0, rs);
+    if (id == 0x80000006 && recv && rs >= 4) { ((u32 *)recv)[0] = 1; if (ss > 8) say("  module %.60s\n", (char *)send + 8); }     /* LOADFILE: module id */
+    if (id == 0x80000400 && recv && rs >= 4) {                   /* memory card: versions for the library's check, otherwise "no card" */
+        u32 *r = (u32 *)recv; if (fn == 0xfe && rs >= 12) { r[0] = 0; r[1] = 0x20a; r[2] = 0x20e; } else r[0] = (u32)-10; }
+    if (id >> 8 == 0x800005) cd_service(id, fn, (u32 *)send, ss, (u32 *)recv, rs);
+    if (end) { u32 io[13] = {0}; io[0] = arg; io[12] = f->r[28]; game_call(end, io); }
+    return 0;
+}
+static void path(char *o, const char *s) {                     /* cdrom0:\DIR\FILE.EXT;1 -> disc/DIR/FILE.EXT */
+    const char *p = strchr(s, ':'); p = p ? p + 1 : s; while (*p == '\\' || *p == '/') p++; int n = sprintf(o, "disc/"); while (*p && *p != ';' && n < 250) { o[n++] = *p == '\\' ? '/' : toupper((unsigned char)*p); p++; } o[n] = 0;
+}
+static u32 h_open(Frame *f, Ctx *c) { char p[256]; path(p, (char *)f->r[4]); SceUID u = sceIoOpen(p, PSP_O_RDONLY, 0); static int n; if (n++ < 40) say("open %.100s flags %x -> %s = %x\n", (char *)f->r[4], (unsigned)f->r[5], p, u); return u < 0 ? (u32)-2 : (u32)u; }
+static u32 h_close(Frame *f, Ctx *c) { sceIoClose(f->r[4]); return 0; }
+static u32 h_seek(Frame *f, Ctx *c) { return sceIoLseek32(f->r[4], f->r[5], f->r[6]); }
+static u32 h_read(Frame *f, Ctx *c) { static int n; int k = sceIoRead(f->r[4], (void *)f->r[5], f->r[6]); if (n++ < 20) say("read %u -> %d\n", (unsigned)f->r[6], k); return k; }
+static u32 h_print(Frame *f, Ctx *c) { static int n; if (n++ < 60) say("printf: %.200s\n", (char *)f->r[4]); return 0; }
+static u32 h_write(Frame *f, Ctx *c) {                        /* write(fd, buffer, length) of the C library: text output of the game */
+    static int n; int l = f->r[6]; if (l > 0 && n++ < 200) say("GAME: %.*s%s", l > 300 ? 300 : l, (char *)f->r[5], ((char *)f->r[5])[l - 1] == '\n' ? "" : "\n"); return l;
+}
+void report_hang(void);
+/* call chain: every word on the stack that is a return address (the instruction before it is a call) */
+void backtrace(u32 sp, u32 ra) {
+    say("  chain: %06x", (unsigned)(ra - D)); int n = 0;
+    for (u32 *p = (u32 *)(sp & ~3u); (u32)p < RAM_TOP + D && n < 24; p++) { u32 v = *p - D; if (v < 0x100008 || v >= 0x5a5800 || (v & 3)) continue;
+        u32 w = *(u32 *)(v + D - 8); if (w >> 26 == 3 || (w >> 26 == 0 && (w & 63) == 9) || w >> 26 == 2) { say(" %06x", (unsigned)v); n++; } }
+    say("\n");
+}
+__attribute__((unused)) static u32 h_probe_class(Frame *f, Ctx *c) {                   /* 4decd0: object->vtable[6](object) */
+    u32 *o = (u32 *)f->r[4]; if (!o || !o[0]) { say("object %08x without class table\n", (unsigned)f->r[4]); for (int i = 0; o && i < 20; i++) say(" %08x", (unsigned)o[i]); say("\n"); u32 *h = (u32 *)(0x807940 + D); say("list head %08x, constructor count %x\n", (unsigned)*h, (unsigned)*(u32 *)(0x806c70 + D)); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }
+    u32 io[13] = {0}; io[0] = f->r[4]; io[12] = f->r[28]; game_call(((u32 *)o[0])[6], io); return io[0];
+}
+static u32 h_ctors(Frame *f, Ctx *c) {                        /* 54ee08: run all global constructors, last one first */
+    u32 *t = (u32 *)(0x5b5020 + D); int n = 0; while (t[n + 1]) n++;
+    for (int i = n; i > 0; i--) { u32 io[13] = {0}; io[12] = f->r[28]; game_call(t[i], io); }
+    say("%d constructors done\n", n); return 0;
+}
+static u32 h_di(Frame *f, Ctx *c) { return hw_di(); }
+static u32 h_ei(Frame *f, Ctx *c) { return hw_ei(); }
+static u32 h_vsync(Frame *f, Ctx *c) { hw_wait_vblank(); return hw_vblanks & 1; }
+u32 pad_read(Frame *, Ctx *), pad_state(Frame *, Ctx *), pad_mode(Frame *, Ctx *), pad_actuators(Frame *, Ctx *);
+void gx_set(Frame *, Ctx *); u32 gx_draw(Frame *, Ctx *), gx_model(Frame *, Ctx *), gx_shader(Frame *, Ctx *), gx_nolist(Frame *, Ctx *), gx_proj(Frame *, Ctx *), gx_particles(Frame *, Ctx *);
+static const struct { u32 a; Hook h; } hooks[] = {
+    {0x5380d0, pad_read}, {0x538150, pad_state}, {0x538238, h_zero}, {0x538290, pad_actuators}, {0x5383b8, pad_mode}, {0x5384f0, h_one}, {0x5385a8, h_one}, {0x538668, h_one}, {0x5388a8, h_one}, {0x538908, h_one},   /* pad library */
+    {0x3d3298, gx_draw}, {0x3d4a58, gx_model}, {0x3d1c98, gx_shader}, {0x3ca338, gx_nolist}, {0x3ca118, gx_proj}, {0x3ce5f8, gx_particles},   /* the graphics driver (gfx.c) */
+    {0x541cb8, h_di}, {0x541d00, h_ei}, {0x537290, h_vsync}, {0x53ab30, h_vsync}, {0x53abc0, h_vsync},
+    {0x536c98, h_zero}, {0x536d38, h_zero}, {0x537388, h_zero}, {0x537640, h_zero}, {0x537b58, h_zero},                     /* GIF/VIF/DMA reset and waits */
+    {0x54ee08, h_ctors},
+    
+    {0x131368, h_one},                                             /* the game's own option "no sound" */
+    {0x2d56c8, h_zero}, {0x2d5b70, h_zero},                        /* videos: "cannot open", the game skips them (state 7) */
+    {0x53cdc0, h_zero}, {0x53cf60, h_zero}, {0x53c6f0, h_zero}, {0x53d430, h_bind}, {0x53d600, h_call}, {0x53d7f0, h_zero}, {0x53cb68, h_one},
+    {0x541ba8, h_one}, {0x541b70, h_one}, {0x5419e8, h_module}, {0x539758, h_one}, {0x539c30, h_one}, {0x539a38, h_two},     /* IOP reset, module loading, disc drive state */
+    {0x53c9d8, h_zero}, {0x53ca08, h_zero}, {0x53c5e0, h_print},
+    {0x53e618, h_open}, {0x53e8a0, h_close}, {0x53ea20, h_seek}, {0x53ec58, h_read}, {0x53ac68, h_zero}, {0x53ace8, h_write},
+};
+/* Plain C library functions: the calling convention is the same, so the game jumps straight to the PSP version. */
+static void *n_memcpy(void *d, const void *s, u32 n) { return memcpy(d, s, n); }
+static void *n_memmove(void *d, const void *s, u32 n) { return memmove(d, s, n); }
+static void *n_memset(void *d, int v, u32 n) { return memset(d, v, n); }
+static int n_strcmp(const char *a, const char *b) { return strcmp(a, b); }
+static int n_strncmp(const char *a, const char *b, u32 n) { return strncmp(a, b, n); }
+static char *n_strcpy(char *d, const char *s) { return strcpy(d, s); }
+static int n_memcmp(const void *a, const void *b, u32 n) { return memcmp(a, b, n); }
+static void *n_memchr(const void *a, int v, u32 n) { return memchr(a, v, n); }
+static const struct { u32 a; void *to; } direct[] = { {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset} };
+/* Observers: run before the original function, which then continues normally (its first two instructions must not branch). */
+static void o_alloc(Frame *f, Ctx *c) {                        /* 4f4080: allocate(size, alignment, ...) */
+    if (f->r[5] > 0x10000 || f->r[4] > 0x1000000) { say("strange allocation: size %x alignment %x\n", (unsigned)f->r[4], (unsigned)f->r[5]); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }
+}
+static u32 ring[16][4], ringn;
+static void bad_block(const char *w, Frame *f) {
+    say("%s: a0 %08x a1 %08x a2 %08x\n", w, (unsigned)f->r[4], (unsigned)f->r[5], (unsigned)f->r[6]);
+    for (u32 i = ringn > 16 ? ringn - 16 : 0; i < ringn; i++) say("  heap call %06x(%08x, %08x) from %06x\n", (unsigned)ring[i & 15][0], (unsigned)ring[i & 15][1], (unsigned)ring[i & 15][2], (unsigned)ring[i & 15][3]);
+    backtrace(f->r[29], f->r[31]); report_hang(); finish();
+}
+static void note(u32 fn, Frame *f) { static int once; if ((f->r[29] & 15) && !once++) { say("misaligned stack %08x\n", (unsigned)f->r[29]); backtrace(f->r[29], f->r[31]); } u32 *r = ring[ringn++ & 15]; r[0] = fn; r[1] = f->r[4]; r[2] = f->r[5]; r[3] = f->r[31] - D; }
+static int outside(u32 a) { return a < 0x991000 + D || a >= RAM_TOP + D; }
+static void o_insert(Frame *f, Ctx *c) { note(0x4f49b8, f); if (outside(f->r[4]) || f->r[5] > 0x2000000) bad_block("bad free block", f); }
+static void o_find(Frame *f, Ctx *c) { note(0x4f4bf0, f); if (f->r[4] > 0x1800000) bad_block("bad request", f); }
+static void o_free(Frame *f, Ctx *c) { note(0x4f42b8, f); if (f->r[4] && outside(f->r[4])) bad_block("bad free", f); }
+static void o_found(Frame *f, Ctx *c) {                        /* 4f41b4: block a1 found for size s1, alignment s0 */
+    note(0x4f41b4, f); u32 b = f->r[5], al = f->r[16]; if (!outside(b) && al && al <= 0x10000) return;
+    say("found block %08x, alignment s0 %08x, s2 %08x s3 %08x sp %08x\n", (unsigned)b, (unsigned)al, (unsigned)f->r[18], (unsigned)f->r[19], (unsigned)f->r[29]); bad_block("after search", f);
+}
+static void o_class(Frame *f, Ctx *c) {                        /* 4f1798: initialise class a0; before 4f1460 has collected the classes this is too early */
+    u32 *k = (u32 *)f->r[4]; static int n; if (!(k[8] & 0x800) && n++ < 4) { say("class %06x initialised early, flags %x, ra %06x\n", (unsigned)(f->r[4] - D), (unsigned)k[8], (unsigned)(f->r[31] - D)); backtrace(f->r[29], f->r[31]); }
+}
+static void o_merge(Frame *f, Ctx *c) { say("classes collected (4f1460), new list %06x pending %06x\n", (unsigned)*(u32 *)(0x807940 + D), (unsigned)*(u32 *)(0x80793c + D)); }
+static void o_inflate(Frame *f, Ctx *c) {                      /* 4d6708: before each inflate call; z_stream at s0 + 44 */
+    static int n; u32 *z = (u32 *)(f->r[16] + 44), *b = z[7] ? (u32 *)((u32 *)z[7])[5] : 0; if (n++ > 60) return;
+    if (n < 12) { u32 *o = (u32 *)f->r[16]; u8 *q = (u8 *)(f->r[16] + 100); say("inflate object %08x base %u in %u out %u first bytes %02x %02x %02x %02x\n", (unsigned)o, (unsigned)o[7], (unsigned)o[8], (unsigned)o[9], q[0], q[1], q[2], q[3]); } else return;
+    say("inflate in %u+%u out %u+%u msg %.40s state %d", (unsigned)z[2], (unsigned)z[1], (unsigned)z[5], (unsigned)z[4], z[6] ? (char *)z[6] : "-", z[7] ? (int)((u32 *)z[7])[0] : -1);
+    if (b) say(" block mode %d last %d left %d bits %d buffer %08x\n", (int)b[0], (int)b[6], (int)b[1], (int)b[7], (unsigned)b[8]); else say("\n");
+}
+static void o_zseek(Frame *f, Ctx *c) {                        /* 4d66a0: position of the archive stream before the seek */
+    static int n; if (1) return; u32 *o = (u32 *)f->r[16], *st = (u32 *)o[6], *vt = (u32 *)st[0];
+    say("inflate source %08x reports position %u (want %u + %u), read %06x seek %06x fields", (unsigned)st, *(unsigned *)f->r[29], (unsigned)o[7], (unsigned)o[13], (unsigned)(vt[5] - D), (unsigned)(vt[7] - D)); for (int i = 1; i < 12; i++) say(" %x", (unsigned)st[i]); say("\n");
+}
+static int fsn;
+static void o_fs(Frame *f, const char *w) { if (1) return; u32 h = f->r[4]; say("fs %s(%x, %u, %x) from %06x", w, (unsigned)h, (unsigned)f->r[5], (unsigned)f->r[6], (unsigned)(f->r[31] - D)); if (!outside(h)) { u32 *q = (u32 *)h; if (*w == 's') say(" stream pos %u handle %x", (unsigned)q[2], (unsigned)q[1]); else say(" pos %u left %u", (unsigned)q[20], (unsigned)q[21]); } say("\n"); }
+static void o_fs1(Frame *f, Ctx *c) { o_fs(f, "low-seek"); }
+static void o_fs2(Frame *f, Ctx *c) { o_fs(f, "low-read"); }
+static void o_fs3(Frame *f, Ctx *c) { o_fs(f, "stream-seek"); }
+static void xo(const char *w, int i, u32 o, u32 k) {
+    static int n; if (o && !outside(o) && *(u32 *)o || n++ > 12) return; say("object xom %s %d: %08x", w, i, (unsigned)o);
+    if (o && !outside(o)) for (int j = 0; j < 4; j++) say(" %08x", (unsigned)((u32 *)o)[j]);
+    say(" (from %08x)\n", (unsigned)k);
+}
+static void o_x1(Frame *f, Ctx *c) { u32 *t = (u32 *)(*(u32 *)(f->r[17] + 124) + f->r[30]); say("object xom type %.32s count %u\n", (char *)(t + 8), (unsigned)t[2]); xo("new", f->r[23] - 1, f->r[4], 0); }
+static void o_x2(Frame *f, Ctx *c) { xo("clone", f->r[18] - 1, f->r[2], f->r[20]); }
+static void o_x3(Frame *f, Ctx *c) {                         /* reports which load destroys a later object */
+    u32 *l = *(u32 **)(f->r[17] + 28), cnt = *(u32 *)(f->r[17] + 88), me = f->r[18]; static int hit; static u32 before[40];
+    if (!hit) for (u32 i = me; i <= cnt && i < me + 40; i++) if (!*(u32 *)l[i]) { hit = 1;
+        say("object xom %u at %08x destroyed before load %u of %u\n", (unsigned)i, (unsigned)l[i], (unsigned)me, (unsigned)cnt);
+        for (u32 j = me - 3; j < i + 2; j++) { say("object xom   %u at %08x, before:", (unsigned)j, (unsigned)l[j]); say(" vtable %08x\n", (unsigned)*(u32 *)l[j]); }
+        for (int j = 0; j < 40; j++) say("%s%08x%s", j % 8 ? " " : "object xom   prev was ", (unsigned)before[j], j % 8 == 7 ? "\n" : "");
+        for (int j = -8; j < 72; j++) say("%s%08x%s", j & 7 ? " " : "object xom   prev now ", (unsigned)((u32 *)l[me - 1])[j], (j & 7) == 7 ? "\n" : ""); }
+    memcpy(before, (void *)l[me], sizeof before);
+ xo("load", f->r[18], *(u32 *)(*(u32 *)(f->r[17] + 28) + f->r[19]), *(u32 *)(f->r[17] + 88)); }
+static u32 gfx_no;
+void gx_begin(Frame *, Ctx *), gx_end(Frame *, Ctx *), gx_light0(Frame *, Ctx *), gx_light(Frame *, Ctx *), gx_clear(Frame *, Ctx *), gx_report(void);
+/* calls of the graphics driver: how often, and the time of the last pictures */
+static u32 gfx[8], kicks[16];
+static void o_g0(Frame *f, Ctx *c) { gfx_no = ++gfx[0]; gx_begin(f, c); } static void o_g1(Frame *f, Ctx *c) { gfx[1]++; } static void o_g2(Frame *f, Ctx *c) { gfx[2]++; }
+static void o_g3(Frame *f, Ctx *c) { kicks[gfx[3]++ & 15] = sceKernelGetSystemTimeLow(); } static void o_g4(Frame *f, Ctx *c) { gfx[4]++; } static void o_g5(Frame *f, Ctx *c) { gfx[5]++; if (0) say("object draw %u vertices of %.40s, ra %x\n", (unsigned)f->r[5], f->r[4] > BASE && !outside(f->r[4]) ? (char *)f->r[4] : "?", (unsigned)(f->r[31] - D)); }
+void gfx_report(void) { gx_report(); say("graphics: begin list %u, end list %u, state %u, kick %u, texture %u, draw %u; ms between kicks:", (unsigned)gfx[0], (unsigned)gfx[1], (unsigned)gfx[2], (unsigned)gfx[3], (unsigned)gfx[4], (unsigned)gfx[5]);
+    for (u32 i = gfx[3] > 15 ? gfx[3] - 15 : 1; i < gfx[3]; i++) say(" %u", (unsigned)(kicks[i & 15] - kicks[(i - 1) & 15]) / 1000); say("\n"); }
+static void o_hud(Frame *f, Ctx *c) { static int n; u32 h = f->r[19], a = *(u32 *)(h + 204); u32 *v = outside(a) ? 0 : *(u32 **)a; if (n++ < 5 || !v || !v[10]) { say("object hud %08x vtable %08x: +200 %08x +204 %08x vtable %08x entry %08x\n", (unsigned)h, (unsigned)*(u32 *)h, (unsigned)*(u32 *)(h + 200), (unsigned)a, (unsigned)v, v && (u32)v > BASE ? (unsigned)v[10] : 0); for (int i = 0; i < 64; i++) say("%s%08x", i % 8 ? " " : "\nobject ", (unsigned)((u32 *)h)[i]); say("\n"); } }
+static void o_worm(Frame *f, Ctx *c) { u8 *w = (u8 *)f->r[2]; say("object worm %u at %08x:", (unsigned)f->r[19], (unsigned)w); if (!outside((u32)w)) for (int i = 288; i < 308; i++) say(" %02x", w[i]); say("\n"); }
+static void o_turn(Frame *f, Ctx *c) { u32 *t = (u32 *)f->r[19]; say("object turn slot %u team %u:", (unsigned)f->r[17], *(u8 *)f->r[3]); for (int i = 0; i < 24; i++) say(" %x", (unsigned)t[27 + i]); say("\n"); }
+/* once per picture, in the middle of functions: the complete way through emu_tramp */
+static const struct { u32 a; void (*o)(Frame *, Ctx *); } observers[] = { {0x3d1eb0, o_g0}, {0x3d2820, gx_end}, {0x3d0d58, gx_clear} };
+/* at the start of functions, often: the light way */
+static const struct { u32 a; void (*o)(Frame *, Ctx *); } light[] = { {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
+extern void hook_tramp(void), obs_tramp(void); extern int fixed_set;
+/* fast.c: rewritten hot functions; the file "slow.txt" leaves them out, for comparisons */
+extern u32 fast_tree(Frame *, Ctx *), fast_1f0478(Frame *, Ctx *), fast_1f05f0(Frame *, Ctx *), fast_1f3e10(Frame *, Ctx *), fast_1f3ed8(Frame *, Ctx *), fast_node(Frame *, Ctx *);
+static const struct { u32 a; u32 (*h)(Frame *, Ctx *); } fast[] = { {0x1efa38, fast_tree}, {0x1f0478, fast_1f0478}, {0x1f05f0, fast_1f05f0}, {0x1f3e10, fast_1f3e10}, {0x1f3ed8, fast_1f3ed8}, {0x4343c8, fast_node} };
+#define NF (sizeof fast / sizeof *fast)
+u32 hook_call(Frame *f, Ctx *c, int i) {
+    if (i >= 0x1000) { observers[i - 0x1000].o(f, c); return 0; }
+    u32 r = i >= 0x800 ? fast[i - 0x800].h(f, c) : hooks[i].h(f, c); set_v0(f, c, r); return r; }
+void hooks_install(void) {
+    for (unsigned i = 0; i < sizeof direct / sizeof *direct; i++) { u32 *t = (u32 *)(direct[i].a + D); t[0] = 2u << 26 | ((u32)direct[i].to >> 2 & 0x3ffffff); t[1] = 0; }
+    u32 *p = (u32 *)HOOK_CODE;
+    for (unsigned i = 0; i < sizeof observers / sizeof *observers; i++) {
+        u32 *t = (u32 *)(observers[i].a + D), w0 = t[0], w1 = t[1]; t[0] = 2u << 26 | ((u32)p >> 2 & 0x3ffffff); t[1] = 0;
+        *p++ = 0x27bdfff0; *p++ = 0xafbf0000; *p++ = 0xafa10004; *p++ = 0x3c010000 | STUBS >> 16; *p++ = 0x8c210000 | (STUBS & 0xffff); *p++ = 0x0020f809; *p++ = 0;
+        *p++ = 1; *p++ = 12; *p++ = 0; *p++ = 0xf0001000 | i; *p++ = 0x8fbf0000; *p++ = 0x8fa10004; *p++ = 0x27bd0010; *p++ = w0; *p++ = w1; *p++ = 2u << 26 | ((u32)(t + 2) >> 2 & 0x3ffffff); *p++ = 0;
+    }
+#define AT(x) *p++ = 0x3c010000 | (u32)(x) >> 16; *p++ = 0x34210000 | ((u32)(x) & 0xffff)
+#define JUMP(x) *p++ = 2u << 26 | ((u32)(x) >> 2 & 0x3ffffff)
+#define PATCH(a) u32 *t = (u32 *)((a) + D), w0 = t[0], w1 = t[1]; t[0] = 2u << 26 | ((u32)p >> 2 & 0x3ffffff); t[1] = 0
+    for (unsigned i = 0; i < sizeof light / sizeof *light; i++) { PATCH(light[i].a); u32 back = (u32)(p + 6);
+        *p++ = 0x3c190000 | back >> 16; *p++ = 0x37390000 | (back & 0xffff); AT(light[i].o); JUMP(obs_tramp); *p++ = 0; *p++ = w0; *p++ = w1; JUMP(t + 2); *p++ = 0; }
+    { PATCH(0x3cc9f0); AT(&fixed_set); *p++ = 0xac200000; *p++ = w0; *p++ = w1; JUMP(t + 2); *p++ = 0; }       /* starts a vertex set: fixed_set = 0 */
+    SceUID slow = sceIoOpen("slow.txt", PSP_O_RDONLY, 0); if (slow >= 0) sceIoClose(slow);
+    for (unsigned k = 0, nh = sizeof hooks / sizeof *hooks; k < nh + (slow >= 0 ? 0 : NF); k++) {
+        PATCH(k < nh ? hooks[k].a : fast[k - nh].a); (void)w0; (void)w1; AT(k < nh ? hooks[k].h : fast[k - nh].h); JUMP(hook_tramp); *p++ = 0; }
+}
