@@ -313,3 +313,26 @@ out:
     land_close(&l); G32(0x989480) = old.it; G32(0x989484) = old.base; G32(0x989488) = old.count; GF(0x80a6e4) = old.fx; GF(0x80a6e8) = old.fz; G32(0x80a6ec) = old.idx;
     return r;
 }
+
+/* 1df4f0: a ray (start, step) through objects and landscape; result: how far (805a34, 1001: nothing hit) and where (9874b8).
+   The camera (217478, 2188b8) sends 8 rays, 4 times a picture, all but the same ones: one that was free in this picture and has moved less than
+   4 units still is, and one shorter than 0.01 hits nothing. Hits are always computed. rays.txt next to the program: all rays. */
+extern u32 orig_addr(u32); int rays_all; u32 n_rays, n_rays_saved;
+u32 n_ray(const u32 *from, const u32 *step, u32 a2, u32 a3) {
+    static struct { u32 ra, cam, pic; float in[6]; } seen[64]; u32 ra = (u32)__builtin_return_address(0), i = ra >> 3 & 63; const float *f = (const float *)from, *d = (const float *)step; float in[6] = { f[0], f[1], f[2], d[0], d[1], d[2] };
+    static u32 h_set, h_obj, h_land, h_more; if (!h_set) { h_set = hot_addr(0x1de418); h_obj = hot_addr(0x1f0478); h_land = hot_addr(0x1c8de8); h_more = hot_addr(0x1df0d8); }
+    for (int k = 0; k < 8 && seen[i].ra != ra && seen[i].ra; k++) i = (i + 1) & 63;
+    if (seen[i].ra != ra) { u32 o = orig_addr(ra - D); seen[i].ra = ra; seen[i].pic = 0; seen[i].cam = !rays_all && ((o >= 0x217478 && o < 0x218038) || (o >= 0x2188b8 && o < 0x218b18)); }
+    int cam = seen[i].cam && !a2 && !a3; n_rays++;
+    if (cam) {
+        int freed = in[3] * in[3] + in[4] * in[4] + in[5] * in[5] < 1e-4f;
+        if (!freed && seen[i].pic == pic_no) { freed = 1; for (int k = 0; k < 6; k++) if (!(fabsf(in[k] - seen[i].in[k]) < 4.0f)) freed = 0; }
+        if (freed) { G32(0x805a34) = 1001; G32(0x80605c) = 0x447a4000; n_rays_saved++; return 0; }
+    }
+    node_call((u32)from, (u32)step, h_set); G32(0x806284) = a3; G32(0x806280) = a2;
+    u32 o = G32(0x805e1c); if (o) node_call(o, 0, h_obj);
+    o = G32(0x5b7e38); if (o) node_call(o, 0, h_land);
+    if (G32(0x806280)) node_call(0, 0, h_more);
+    u32 r = G32(0x805a34); if (cam) { seen[i].pic = r < 1001 ? 0 : pic_no; if (r >= 1001) memcpy(seen[i].in, in, sizeof in); }
+    return r < 1001;
+}

@@ -81,3 +81,11 @@
 * New search for the order of the code (`layout_all.sh 60`), overdue after the many C functions: 31,100 -> 14,700 simulated misses per picture, on
   the PSP 2.68 -> 2.39 per 1000 cycles. 1 to 1.5 fps more everywhere: 200 draws 18-20 -> 19-22 fps, 910 draws 13-14 -> 14-15 fps. The trace build had
   no memory left for its table; it uses less for vertices now.
+* Resting parts of the scene (`n_bounds`): the game computes all bounding spheres again every picture. A child whose subtree came out the same 8
+  times is looked at every 4th picture only, one that changes slowly every 2nd (`norest.txt`: off). First try was wrong: checked by picture
+  number instead of by age, a parent was computed from children that were not due, and twice as many objects were queued (115,000 instead of 64,000).
+  Now the queue is the same; the gain on the PSP is only about 0.3 fps. Insertion into the queue (`4339b8`) in C.
+* Game logic at 200 draws, 22 ms: the scheduler `58c3f0` 15 ms, of that the camera `145110` 6 to 9 ms, of that 28 rays through the landscape
+  (`1df4f0`), 3 to 7 ms: 7 rays, 4 times a picture, nearly the same ones. `n_ray`: a camera ray that was free in this picture and has moved
+  less than 4 units counts as free, hits are always computed (`rays.txt`: all rays). 16,600 of 26,200 rays saved. PSP: 200 draws 19-22 -> 20-23 fps, 910
+  draws about 0.5 fps more. The camera turns a few pixels differently; weapons and worms use all rays as before.
