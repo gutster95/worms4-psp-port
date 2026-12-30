@@ -92,3 +92,10 @@
 * Media Engine, reach (`runtime/metest`, PSP-3000, large memory): it reads, writes and runs code everywhere between 0x08910000 and 0x0bc00000, tested
   every 4 MB. The limit at 0x09000000 in the adopted notes does not apply to the start code used here. So it can work on the game's own
   data and run translated code, as long as that uses no VFPU and no system calls. Aim: drawing (28-31 ms at 200 draws) beside the logic (19-22 ms).
+* Media Engine in the game (`me.c`, `me.h`): the main CPU writes no GE commands during a picture any more, only records (state, matrix, vertices, box);
+  the Media Engine leaves out what is not in view and writes the commands, uncached, into its own memory. States and lights are lists of their own, made once a
+  picture and called. PPSSPP and `nome.txt`: the main CPU runs the same code. `mecheck.txt`: every 16th picture both do it and compare.
+  Two mistakes only the PSP shows: the code read two words behind a short record; when the next line had not been sent yet, its old content stayed in the
+  Media Engine's cache and it waited for ever. Now 3,365 pictures without a fault, waiting 9 us a picture. Compared: 15 of 190 pictures
+  differ, the eight logged ones in the last bit of one matrix value (rounding). It is halted before the program ends; standby is locked while it runs.
+* What it gains so far: nothing (11-17 fps in the heavy scene with and without it). This part was too small a share of the main CPU's work.

@@ -1,6 +1,7 @@
 /* The game's graphics driver layer (XSPS2) on the PSP's GE.
    The original functions keep collecting vertex sources and states; the draw call, the shader binding and the matrices are played here. */
 #include "boot.h"
+#include "me.h"
 #include <psppower.h>
 #include <pspgu.h>
 #include <pspdisplay.h>
@@ -135,47 +136,67 @@ static void blend(u32 lo, u32 f) {
     else if (a == 1 && b == 2 && d == 2) sceGuBlendFunc(GU_ADD, GU_FIX, cs, 0, k);
     else { static int n; if (n++ < 8) say("blend mode %02x fix %x\n", (unsigned)lo, (unsigned)f); sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0); }
 }
-/* What the list already contains. Cleared at the start of every picture; a texture is looked at once a picture anyway. */
-static int same_state, same_light, same_matrix, tex_scaled, n_same; static u32 last_state[10]; static float last_scale[3], last_u, last_v; static const float *last_m; static int last_bound;
-static int bind_all(const u32 *s);
-static int bind(const u32 *s) {
-    const u32 k[10] = {s[0], s[2], s[4], s[5], s[11], s[12], s[14], s[15], s[16], s[17]}; u32 d = 0; for (int i = 0; i < 10; i++) { d |= k[i] ^ last_state[i]; last_state[i] = k[i]; }
-    if (same_state && !d) { n_same++; return last_bound; } same_state = 1; return last_bound = bind_all(s);
+/* All draws go as records to the Media Engine (me.c), which leaves out what is not in view and writes the GE commands. States and lights become
+   short lists of their own, made once a picture and called. Everything here starts anew with every picture. */
+#define STREAM_BYTES (192 * 1024)
+#define OUT_BYTES (320 * 1024)
+#define STATE_BYTES (96 * 1024)
+static u32 *streams[2], *outs[2], *state_mem[2], *sp, *sp_sent; static u32 out_n, state_n, n_check, n_differ, *check_mem; static u32 me_waits, me_wait_max, me_pics, n_words;
+static int same_state, same_matrix, n_same; static u32 last_state[10], last_list, light_list[2]; static float last_scale[3], last_u, last_v; static const float *last_m; static u32 last_l;
+static struct { u32 k[10], pic, list; } sl[256];
+static void bind_all(const u32 *s);
+static u32 *record(u32 kind, u32 len, u32 out) {                /* room for one; what was written before is complete and can be sent */
+    if (me_on && sp - sp_sent >= 512) { u32 *e = (u32 *)((u32)sp & ~63u); sceKernelDcacheWritebackRange(sp_sent, (u32)e - (u32)sp_sent); me_publish(e); sp_sent = e; }
+    if (kind != R_LAST && ((u32)(sp + len) > (u32)streams[frame_no & 1] + STREAM_BYTES - 256 || (out_n + out) * 4 > OUT_BYTES - 64)) { if (n_drop++ < 5) say("no room for draws\n"); return 0; }
+    u32 *p = sp; sp += len; out_n += out; p[0] = kind | len << 8; return p;
 }
-static int bind_all(const u32 *s) {
+static u32 state_open(void) { u32 *p = (u32 *)((u8 *)state_mem[frame_no & 1] + state_n); sceGuStart(GU_CALL, p); return (u32)p; }
+static void state_close(void) { state_n += (sceGuFinish() + 15) & ~15u; }
+static u32 state_of(const u32 *s) {
+    const u32 k[10] = {s[0], s[2], s[4], s[5], s[11], s[12], s[14], s[15], s[16], s[17]}; u32 d = 0, h = 0; for (int i = 0; i < 10; i++) { d |= k[i] ^ last_state[i]; last_state[i] = k[i]; h = (h ^ k[i]) * 0x01000193; }
+    if (same_state && !d) { n_same++; return last_list; } same_state = 1; h ^= h >> 15;
+    for (int t = 0; t < 16; t++, h++) { h &= 255; if (sl[h].pic != frame_no + 1) break; if (!memcmp(sl[h].k, k, 40)) return last_list = sl[h].list; }
+    if (state_n > STATE_BYTES - 1024) { if (n_drop++ < 5) say("no room for states\n"); return last_list; }
+    h &= 255; u32 p = state_open(); bind_all(s); state_close(); memcpy(sl[h].k, k, 40); sl[h].pic = frame_no + 1; return last_list = sl[h].list = p;
+}
+static void bind_all(const u32 *s) {
     static const u8 af[8] = {GU_NEVER, GU_ALWAYS, GU_LESS, GU_LEQUAL, GU_EQUAL, GU_GEQUAL, GU_GREATER, GU_NOTEQUAL}, zf[4] = {GU_NEVER, GU_ALWAYS, GU_GEQUAL, GU_GREATER};
     if (s[2] & 1) { u32 r = (s[2] >> 4 & 255) * 2; sceGuEnable(GU_ALPHA_TEST); sceGuAlphaFunc(af[s[2] >> 1 & 7], r > 255 ? 255 : r, 255); } else sceGuDisable(GU_ALPHA_TEST);
     if (s[2] >> 16 & 1) { sceGuEnable(GU_DEPTH_TEST); sceGuDepthFunc(zf[s[2] >> 17 & 3]); } else sceGuDisable(GU_DEPTH_TEST);
     sceGuDepthMask(s[11] & 1 ? GU_TRUE : GU_FALSE); blend(s[4], s[5]);
-    Tex *t = texture(s); if (!t) { sceGuDisable(GU_TEXTURE_2D); return 0; }
+    Tex *t = texture(s); if (!t) { sceGuDisable(GU_TEXTURE_2D); return; }
     sceGuEnable(GU_TEXTURE_2D); if (t->pal) { sceGuClutMode(GU_PSM_8888, 0, 0xff, 0); sceGuClutLoad((s[14] >> 20 & 63) == 0x14 ? 2 : 32, t->pal); }
     if (t->fast) { int bits = t->fmt == GU_PSM_T4 ? 4 : t->fmt == GU_PSM_T8 ? 8 : t->fmt == GU_PSM_5551 ? 16 : 32; u8 *p = t->fast; sceGuTexMode(t->fmt, t->levels - 1, 0, GU_TRUE); sceGuTexImage(0, t->tw, t->th, t->tbw, p); p += t->tbw * bits / 8 * t->th;
         for (int i = 1; i < t->levels; i++) { int w = t->tw >> i, h = t->th >> i; sceGuTexImage(i, w, h, w, p); p += w * bits / 8 * h; } sceGuTexLevelMode(GU_TEXTURE_AUTO, 0); }
     else { sceGuTexMode(t->fmt, 0, 0, GU_FALSE); sceGuTexImage(0, t->tw, t->th, t->tbw, t->pix); } sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
-    sceGuTexFilter(t->fast && t->levels > 1 ? GU_LINEAR_MIPMAP_NEAREST : (s[12] >> 6 & 7) ? GU_LINEAR : GU_NEAREST, s[12] >> 5 & 1 ? GU_LINEAR : GU_NEAREST); sceGuTexWrap(s[0] & 3 ? GU_CLAMP : GU_REPEAT, s[0] >> 2 & 3 ? GU_CLAMP : GU_REPEAT); return 1;
+    sceGuTexFilter(t->fast && t->levels > 1 ? GU_LINEAR_MIPMAP_NEAREST : (s[12] >> 6 & 7) ? GU_LINEAR : GU_NEAREST, s[12] >> 5 & 1 ? GU_LINEAR : GU_NEAREST); sceGuTexWrap(s[0] & 3 ? GU_CLAMP : GU_REPEAT, s[0] >> 2 & 3 ? GU_CLAMP : GU_REPEAT);
 }
 static void lights(int on) {
-    on = on ? 2 : 1; if (same_light == on) return; same_light = on; on--;
     if (!on) { sceGuDisable(GU_LIGHTING); return; }
     sceGuEnable(GU_LIGHTING); u32 c = 0xff000000; for (int i = 0; i < 3; i++) { int v = lamb[i] * 255; c |= (u32)(v < 0 ? 0 : v > 255 ? 255 : v) << i * 8; } sceGuAmbient(c);
     for (int l = 0; l < 3; l++) { if (l >= nlights) { sceGuDisable(GU_LIGHT0 + l); continue; } sceGuEnable(GU_LIGHT0 + l); ScePspFVector3 d = {ldir[l][0], ldir[l][1], ldir[l][2]}; sceGuLight(l, GU_DIRECTIONAL, GU_DIFFUSE, &d);
         c = 0; for (int i = 0; i < 3; i++) { int v = lcol[l][i] * 255; c |= (u32)(v < 0 ? 0 : v > 255 ? 255 : v) << i * 8; } sceGuLightColor(l, GU_DIFFUSE, c); }
 }
-static void uv_offset(void) {                                  /* scrolling textures */
-    u32 m = G32(0x6f6d00); float u = -8, w = -8; if (m >= BASE && m < RAM_TOP + D) { float a = ((float *)m)[12], b = ((float *)m)[13]; u += a - floorf(a); w += b - floorf(b); }
-    if (tex_scaled && u == last_u && w == last_v) return; sceGuTexOffset(last_u = u, last_v = w); if (!tex_scaled) sceGuTexScale(8, 8); tex_scaled = 1;
+static u32 light_of(int on) { on = on != 0; if (!light_list[on]) { if (state_n > STATE_BYTES - 1024) return light_list[on ^ 1]; light_list[on] = state_open(); lights(on); state_close(); } return light_list[on]; }
+/* Everything a draw needs besides its vertices: state, lights, texture offset (scrolling), matrix with scale */
+static int head(int lit, const float *m, float sx, float sy, float sz, u32 scroll) {
+    u32 st = same_state ? last_list : 0, now = state_of(state), l = light_of(lit); float u = 0, w = 0; if (scroll >= BASE && scroll < RAM_TOP + D) { u = ((float *)scroll)[12]; w = ((float *)scroll)[13]; }
+    if (st == now && l == last_l && same_matrix && m == last_m && sx == last_scale[0] && sy == last_scale[1] && sz == last_scale[2] && u == last_u && w == last_v) return 1;
+    u32 *p = record(R_HEAD, W_HEAD, O_HEAD); if (!p) return 0; float *f = (float *)p; same_matrix = 1; last_m = m; last_l = l;
+    p[1] = now; p[2] = l; f[3] = last_u = u; f[4] = last_v = w; f[5] = last_scale[0] = sx; f[6] = last_scale[1] = sy; f[7] = last_scale[2] = sz; for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) f[8 + i * 3 + k] = m[i * 4 + k]; return 1;
 }
-static void matrix(const float *m, float sx, float sy, float sz) {
-    if (same_matrix && m == last_m && sx == last_scale[0] && sy == last_scale[1] && sz == last_scale[2]) return; same_matrix = 1; last_m = m; last_scale[0] = sx; last_scale[1] = sy; last_scale[2] = sz;
-    ScePspFMatrix4 o; float *p = (float *)&o; for (int i = 0; i < 3; i++) { p[i] = m[i] * sx; p[4 + i] = m[4 + i] * sy; p[8 + i] = m[8 + i] * sz; p[12 + i] = m[12 + i]; } p[3] = p[7] = p[11] = 0; p[15] = 1; sceGuSetMatrix(GU_MODEL, &o);
+static void draw(u32 prim, u32 type, u32 n, const void *index, const void *v, const float *lo, const float *hi) {
+    u32 *p = record(lo ? R_BOXDRAW : R_DRAW, lo ? W_BOXDRAW : W_DRAW, O_DRAW); if (!p) return; p[1] = (u32)v; p[2] = type; p[3] = prim << 16 | n; p[4] = (u32)index;
+    if (lo) { float *f = (float *)p; for (int i = 0; i < 3; i++) { f[5 + i] = (lo[i] + hi[i]) * 0.5f; f[9 + i] = hi[i] - f[5 + i]; } f[8] = 1; f[12] = 0; }
 }
+static void projection(void) { u32 *p = record(R_PROJ, 17, O_PROJ); if (p) memcpy(p + 1, proj, 64); }
 
 /* ---------- drawing ---------- */
 int fixed_set; static int cur_prim; static void *pool(u32 n) { n = (n + 15) & ~15u; if (pool_n + n > POOL_BYTES) { if (n_drop < 25) say("dropped %u bytes, pool %u, fixed %d prim %d\n", (unsigned)n, (unsigned)pool_n, fixed_set, cur_prim); n_drop++; return 0; } void *p = pools[frame_no & 1] + pool_n; pool_n += n; return p; }
-static void quads(int type, int size, int n, u8 *v) { /* four corners each, in strip order */
-    u16 *ix = pool(n / 4 * 12); if (!ix) return; if (n > 65535) n = 65532;
-    for (int i = 0, k = 0; i + 3 < n; i += 4) { ix[k++] = i; ix[k++] = i + 1; ix[k++] = i + 2; ix[k++] = i + 2; ix[k++] = i + 1; ix[k++] = i + 3; }
-    sceGuDrawArray(GU_TRIANGLES, type | GU_INDEX_16BIT, n / 4 * 6, ix, v);
+static void quads(int type, int size, int n, u8 *v, const float *lo, const float *hi) { /* four corners each, in strip order; the indices are always the same */
+    static u16 same[2048 * 6]; static int made; if (n > 65535) n = 65532; u16 *ix = same; int fill = n; if (n <= 8192) { fill = made ? 0 : 8192; made = 1; } else if (!(ix = pool(n / 4 * 12))) return;
+    for (int i = 0, k = 0; i + 3 < fill; i += 4) { ix[k++] = i; ix[k++] = i + 1; ix[k++] = i + 2; ix[k++] = i + 2; ix[k++] = i + 1; ix[k++] = i + 3; }
+    draw(GU_TRIANGLES, type | GU_INDEX_16BIT, n / 4 * 6, ix, v, lo, hi);
 }
 /* Vertices in the GE's format are converted once and kept. More than 99 % of what the game does not mark as fixed never changes
    either: such sets are compared at a few places every picture and completely every 16th picture (craters); a set that keeps
@@ -291,13 +312,6 @@ static void skin_packed(const Skinned *k, u8 *o, u32 ob, const u32 *list) {
         asm volatile("vzero.s S233\n vf2in.q C230, C230, 24\n vi2c.q S200, C230\n sv.s S200, 8(%0)" : : "r"(o) : "memory");
     }
 }
-/* Is the box outside one side of the view? proj * model row by row */
-static int hidden(const float *lo, const float *hi) {
-    float c[3], e[3], v[3], x[3], m[4][4]; for (int k = 0; k < 3; k++) { c[k] = (lo[k] + hi[k]) * 0.5f; e[k] = hi[k] - c[k]; } (void)v; (void)x;
-    for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) m[i][k] = model[i * 4] * proj[k] + model[i * 4 + 1] * proj[4 + k] + model[i * 4 + 2] * proj[8 + k] + (i == 3 ? proj[12 + k] : 0);
-    for (int k = 0; k < 2; k++) for (int s = -1; s <= 1; s += 2) { float d = m[3][3] + s * m[3][k]; for (int i = 0; i < 3; i++) { float t = m[i][3] + s * m[i][k]; d += t * c[i] + fabsf(t) * e[i]; } if (d < 0) return 1; }
-    float d = m[3][3]; for (int i = 0; i < 3; i++) d += m[i][3] * c[i] + fabsf(m[i][3]) * e[i]; return d < 0;
-}
 #ifdef DRAWLOG                                                 /* make DRAWLOG=1: visits of nodes and draws -> tree.raw, tools/analysis/draws.py */
 typedef struct { u32 pc, pr, n, prim, fixed, state, node, pad; float m[16]; } DrawLog; static DrawLog dl[2048]; static u32 dl_n, dl_pic; Visit vl[6144]; u32 vl_n, vl_now;
 static void draw_log(u32 pc, u32 pr, u32 n, u32 prim, u32 ra) { if (dl_n >= 2048) return; DrawLog *d = dl + dl_n++; u32 h = 0; for (int i = 0; i < 18; i++) h = (h ^ state[i]) * 0x01000193; *d = (DrawLog){pc, pr, n, prim, fixed_set, h, ra, vl_now}; memcpy(d->m, model, 64); }
@@ -319,26 +333,11 @@ static void draw_log_end(void) {
 /* The shapes nearly everything consists of: material 3cddb0 with geometry 3cd0d8, marked as fixed by the game. The way through the game's
    functions ends in the same vertices and the same state every time; it is taken once, its result kept (Geo, Strip) and looked at
    again every 8th picture, like the kept vertices themselves. */
-typedef struct { float c[4], e[4]; const u8 *v; u32 n, type, pad; } Strip;       /* middle and half size of the box, vertices */
 typedef struct { u32 key[8], lit, count, first, made; float scale[3]; u32 pad; } Geo;
 #define NGEO 1024
 #define NSTRIP 3072
-static Geo *geos; static Strip *strips; static u32 n_strips, n_fastdraw, n_slowgeo; static int planes_ok, rec_n = -1; static Strip rec[16]; static float rec_scale[3];
-static float planes[32] __attribute__((aligned(16))), wplane[4];
+static Geo *geos; static Strip *strips; static u32 n_strips, n_fastdraw, n_slowgeo; static int rec_n = -1; static Strip rec[16]; static float rec_scale[3];
 static void geo_clear(void) { if (geos) memset(geos, 0, NGEO * sizeof *geos); n_strips = 0; }
-/* The four sides of the view in the space of the model, by columns: x, y, z, 1; then the absolute values */
-static void planes_make(void) {
-    float m[4][4]; for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) m[i][k] = model[i * 4] * proj[k] + model[i * 4 + 1] * proj[4 + k] + model[i * 4 + 2] * proj[8 + k] + (i == 3 ? proj[12 + k] : 0);
-    for (int i = 0; i < 4; i++) { float *p = planes + i * 4; p[0] = m[i][3] + m[i][0]; p[1] = m[i][3] - m[i][0]; p[2] = m[i][3] + m[i][1]; p[3] = m[i][3] - m[i][1]; for (int k = 0; k < 4; k++) p[16 + k] = i < 3 ? fabsf(p[k]) : 0; wplane[i] = m[i][3]; }
-    planes_ok = 1;
-}
-static int outside(const Strip *b) {
-    s32 r[4] __attribute__((aligned(16)));
-    asm volatile("lv.q C000, 0(%0)\n lv.q C010, 16(%0)\n lv.q C020, 32(%0)\n lv.q C030, 48(%0)\n lv.q C100, 64(%0)\n lv.q C110, 80(%0)\n lv.q C120, 96(%0)\n lv.q C130, 112(%0)\n lv.q C200, 0(%1)\n lv.q C210, 16(%1)\n"
-        " vtfm4.q C220, E000, C200\n vtfm4.q C230, E100, C210\n vadd.q C220, C220, C230\n sv.q C220, 0(%2)" : : "r"(planes), "r"(b), "r"(r) : "memory");
-    if ((r[0] | r[1] | r[2] | r[3]) < 0) return 1;
-    return wplane[3] + wplane[0] * b->c[0] + wplane[1] * b->c[1] + wplane[2] * b->c[2] + fabsf(wplane[0]) * b->e[0] + fabsf(wplane[1]) * b->e[1] + fabsf(wplane[2]) * b->e[2] < 0;
-}
 static void rec_add(const Kept *k, u32 type, float sx, float sy, float sz) {
     if (rec_n >= 16 || k->changes > 3) { rec_n = 17; return; } Strip *b = rec + rec_n++; b->v = k->v; b->n = k->n; b->type = type; rec_scale[0] = sx; rec_scale[1] = sy; rec_scale[2] = sz;
     for (int i = 0; i < 3; i++) { b->c[i] = (k->lo[i] + k->hi[i]) * 0.5f; b->e[i] = k->hi[i] - b->c[i]; } b->c[3] = 1; b->e[3] = 0;
@@ -361,19 +360,16 @@ u32 n_shape(u32 vis, u32 shape) {                              /* 3cabc0(visitor
     if (d || !k->count || (!((frame_no + i) & 7) && k->made != frame_no) || frame_no - k->made > 8) {
         n_slowgeo++; rec_n = 0; node_call(vis, g, h); int n = rec_n; rec_n = -1; if (n != (int)w[21] || !n || n > 16) { if (!d) k->count = 0; return 0; }
         u32 first = !d && k->count == n ? k->first : n_strips; if (first == n_strips) { if (n_strips + n > NSTRIP) { geo_clear(); first = 0; } n_strips = first + n; }
-        memcpy(k->key, key, 32); k->lit = lit; k->count = n; k->first = first; k->made = frame_no; memcpy(k->scale, rec_scale, 12); memcpy(strips + first, rec, n * sizeof *rec); return 0;
+        memcpy(k->key, key, 32); k->lit = lit; k->count = n; k->first = first; k->made = frame_no; k->pad = (rec[0].type & GU_NORMAL_8BIT) != 0; memcpy(k->scale, rec_scale, 12);
+        if (memcmp(strips + first, rec, n * sizeof *rec)) { memcpy(strips + first, rec, n * sizeof *rec); if (me_on) { sceKernelDcacheWritebackRange(strips + first, n * sizeof *rec); record(R_FORGET, 1, 0); } } return 0;
     }
-    if (!planes_ok) planes_make(); int first = 1;
-    for (const Strip *b = strips + k->first, *e = b + k->count; b != e; b++) {
-        n_draw++; n_hit++; n_fastdraw++; if (outside(b)) { n_hidden++; continue; } n_vert += b->n;
-        if (first) { first = 0; bind(state); lights(b->type & GU_NORMAL_8BIT ? 1 : 0); matrix(model, k->scale[0], k->scale[1], k->scale[2]); uv_offset(); }
-        sceGuDrawArray(GU_TRIANGLE_STRIP, b->type, b->n, 0, b->v);
-    }
+    n_draw += k->count; n_hit += k->count; n_fastdraw += k->count; if (!head(k->pad, model, k->scale[0], k->scale[1], k->scale[2], G32(0x6f6d00))) return 0;
+    u32 *p = record(R_STRIPS, W_STRIPS, O_DRAW * k->count); if (p) { p[1] = (u32)(strips + k->first); p[2] = k->count; }
     return 0;
 }
 extern u32 orig_addr(u32 a);
 u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primitive, first, count, saved list) */
-    u32 prim = f->r[4], first = f->r[5], n = f->r[6], fmt = G32(0x6f6d10); Src q = {(u8 *)G32(0x6f6d14), (u8 *)G32(0x6f6d18), (u8 *)G32(0x6f6d1c), (u8 *)G32(0x6f6d20)};
+    u32 prim = f->r[4], first = f->r[5], n = f->r[6], fmt = G32(0x6f6d10); const float *lo = 0, *hi = 0; Src q = {(u8 *)G32(0x6f6d14), (u8 *)G32(0x6f6d18), (u8 *)G32(0x6f6d1c), (u8 *)G32(0x6f6d20)};
     q.ct = fmt >> 24 & 15; q.cn = fmt >> 28 & 15; q.tt = fmt >> 16 & 15; q.tn = fmt >> 20 & 15; q.rt = fmt >> 8 & 15; q.rn = fmt >> 12 & 15; q.nt = fmt & 15; q.nn = fmt >> 4 & 15;
     G32(0x6f6d10) = 0; cur_prim = prim; if (!in_frame || !state || !n || !q.cn) return 0; n_draw++; n_vert += n;
 #ifdef DRAWLOG
@@ -394,7 +390,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
         if (!k) { if (hole == NKEPT && frame_no - kept[old].used > 30) hole = old; if (hole < NKEPT) { h = hole; k = kept + h; t = 0; k->v = 0; k->changes = 0; k->born = 0; } else { h = h0; k = kept + h; t = 8; } }
         if (t < 8) k->used = frame_no;
         n_nokeep += t == 8;
-        if (fixed_set && t < 8 && k->v && k->changes <= 3 && rec_n < 0 && ((frame_no + h) & 7)) { n_hit++; v = k->v; if (rec_n >= 0) rec_add(k, type, sx, sy, sz); if (hidden(k->lo, k->hi)) { n_hidden++; n_vert -= n; return 0; } goto live; }   /* marked as fixed by the game */
+        if (fixed_set && t < 8 && k->v && k->changes <= 3 && rec_n < 0 && ((frame_no + h) & 7)) { n_hit++; v = k->v; lo = k->lo; hi = k->hi; goto live; }   /* marked as fixed by the game */
         u32 sig = pick(q.pc, q.cs * n) + pick(q.pt, q.ts * n) * 3 + pick(q.pr, q.rs ? q.rs * n : 4) * 5 + pick(q.pn, q.ns * n) * 7;
         u32 full = 0; int look = !fixed_set && t < 8 && (!k->v || ((frame_no + h) & 15) == 0 || k->sig != sig);
         if (look) { full = whole(q.pc, q.cs * n) + whole(q.pt, q.ts * n) * 3 + whole(q.pr, q.rs ? q.rs * n : 4) * 5 + whole(q.pn, q.ns * n) * 7; if (k->v && k->full != full) sig ^= 0x55555555 & -(k->sig == sig); }
@@ -408,23 +404,22 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
             if (to) { build(&q, n, to); n_kept++; *k = (Kept){(u32)q.pc, (u32)q.pt, (u32)q.pr, (u32)q.pn, fmt ^ q.lit ^ q.small << 2, first, n, sig, full, to, ch, {0}, {0}, frame_no, frame_no}; for (int a = 0; a < 3; a++) { k->lo[a] = 1e30f; k->hi[a] = -1e30f; }
                 const u8 *pc = q.pc; float sc[3] = {sx / 32768, sy / 32768, sz / 32768}; for (u32 i = 0; i < n; i++, pc += q.cs) for (int a = 0; a < 3; a++) { float z = q.sh ? ((s16 *)pc)[a] * sc[a] : ((float *)pc)[a]; if (z < k->lo[a]) k->lo[a] = z; if (z > k->hi[a]) k->hi[a] = z; } }
         } else n_hit++;
-        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set) rec_add(k, type, sx, sy, sz); if (hidden(k->lo, k->hi)) { n_hidden++; n_vert -= n; return 0; } }
+        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set) rec_add(k, type, sx, sy, sz); lo = k->lo; hi = k->hi; }
     }
 #ifdef WHY
     static u32 why_n; if (!v && n_draw > 900 && (frame_no % 50) < 2 && why_n < 700) { why_n++; say("WHY pic %u set %x %x %x %x n %u prim %u fmt %x fixed %d small %d rec %d room %d\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)prim, (unsigned)fmt, fixed_set, q.small, rec_n, full_at == frame_no); }
 #endif
     live:if (!v) { v = pool(q.size * n); if (!v) return 0; build(&q, n, v); }
-    int lit = type & GU_NORMAL_8BIT ? (state[6] & 2) : 0; bind(state); lights(lit); matrix(model, sx, sy, sz);
-    uv_offset();
-    if (prim == 4) quads(type, q.size, n, v); else sceGuDrawArray(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type | (index ? GU_INDEX_16BIT : 0), n, index, v);
+    int lit = type & GU_NORMAL_8BIT ? (state[6] & 2) : 0; if (!head(lit, model, sx, sy, sz, G32(0x6f6d00))) return 0;
+    if (prim == 4) quads(type, q.size, n, v, lo, hi); else draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type | (index ? GU_INDEX_16BIT : 0), n, index, v, lo, hi);
     return 0;
 }
-u32 gx_model(Frame *f, Ctx *c) { memcpy(model, (void *)f->r[4], 64); same_matrix = planes_ok = 0; return 0; }
+u32 gx_model(Frame *f, Ctx *c) { memcpy(model, (void *)f->r[4], 64); same_matrix = 0; return 0; }
 u32 gx_shader(Frame *f, Ctx *c) { state = (const u32 *)(f->r[31] - D == 0x3ce40c ? 0x816200 + D : f->r[4] + 128); return 0; }
 u32 gx_nolist(Frame *f, Ctx *c) { fixed_set = 1; return 0; }
-u32 gx_proj(Frame *f, Ctx *c) { memcpy(proj, (void *)f->r[5], 64); planes_ok = 0; memcpy((void *)(f->r[4] + 8256), proj, 64); if (in_frame) sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj); return 0; }
-void gx_light0(Frame *f, Ctx *c) { same_light = 0; nlights = 0; lamb[0] = lamb[1] = lamb[2] = 0; }
-void gx_light(Frame *f, Ctx *c) { const float *d = (float *)f->r[4], *k = (float *)f->r[5], *a = (float *)f->r[6]; if (nlights > 2) return; same_light = 0; for (int i = 0; i < 3; i++) { ldir[nlights][i] = d[i]; lcol[nlights][i] = k[i]; lamb[i] += a[i]; } nlights++; }
+u32 gx_proj(Frame *f, Ctx *c) { memcpy(proj, (void *)f->r[5], 64); memcpy((void *)(f->r[4] + 8256), proj, 64); if (in_frame) projection(); return 0; }
+void gx_light0(Frame *f, Ctx *c) { light_list[0] = light_list[1] = 0; nlights = 0; lamb[0] = lamb[1] = lamb[2] = 0; }
+void gx_light(Frame *f, Ctx *c) { const float *d = (float *)f->r[4], *k = (float *)f->r[5], *a = (float *)f->r[6]; if (nlights > 2) return; light_list[0] = light_list[1] = 0; for (int i = 0; i < 3; i++) { ldir[nlights][i] = d[i]; lcol[nlights][i] = k[i]; lamb[i] += a[i]; } nlights++; }
 void gx_clear(Frame *f, Ctx *c) { clear_colour = *(u8 *)(f->r[5]) | ((u8 *)f->r[5])[1] << 8 | ((u8 *)f->r[5])[2] << 16 | 0xff000000; }
 /* 3ce5f8: particles, corners built around each centre in view space */
 u32 gx_particles(Frame *f, Ctx *c) {
@@ -440,7 +435,7 @@ u32 gx_particles(Frame *f, Ctx *c) {
         *v++ = (struct V){u0, v0, *col, x - xx - yx, y - xy - yy, q}; *v++ = (struct V){u1, v0, *col, x + xx - yx, y + xy - yy, q}; *v++ = (struct V){u0, v1, *col, x - xx + yx, y - xy + yy, q}; *v++ = (struct V){u1, v1, *col, x + xx + yx, y + xy + yy, q};
     }
     int k = v - o; if (!k) return 0; n_draw++; n_vert += k; static const float id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    bind(state); lights(0); matrix(id, 1, 1, 1); sceGuTexOffset(last_u = -8, last_v = -8); if (!tex_scaled) sceGuTexScale(8, 8); tex_scaled = 1; quads(GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 20, k, (u8 *)o); return 0;
+    if (head(0, id, 1, 1, 1, 0)) quads(GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 20, k, (u8 *)o, 0, 0); return 0;
 }
 
 /* 3cf848(driver, set, sheet, page): camera-facing or flat sprites of one texture page, corners in the set's own space */
@@ -456,9 +451,8 @@ u32 gx_sprites(Frame *f, Ctx *c) {
         u32 c0 = ~0u, c1 = ~0u; if (col) { u32 k = col[i & many], m = i < lim ? 0 : mode; c0 = m == 2 || m == 3 ? ca : k; c1 = m == 1 || m == 3 ? cb : k; }
         float x = pos[0], y = pos[1], q = pos[2]; *v++ = (struct V){u0, v0, c0, x - xx - yx, y - xy - yy, q}; *v++ = (struct V){u1, v0, c0, x + xx - yx, y + xy - yy, q}; *v++ = (struct V){u0, v1, c1, x - xx + yx, y - xy + yy, q}; *v++ = (struct V){u1, v1, c1, x + xx + yx, y + xy + yy, q};
     }
-    pool_n -= (n * 80 + 15 & ~15u) - ((u32)((u8 *)v - (u8 *)o) + 15 & ~15u); int k = v - o; if (!k) return 0; n_draw++; n_vert += k; bind(state); lights(0); matrix(model, 1, 1, 1);
-    uv_offset();
-    quads(GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 20, k, (u8 *)o); return 0;
+    pool_n -= (n * 80 + 15 & ~15u) - ((u32)((u8 *)v - (u8 *)o) + 15 & ~15u); int k = v - o; if (!k) return 0; n_draw++; n_vert += k; if (head(0, model, 1, 1, 1, G32(0x6f6d00)))
+    quads(GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 20, k, (u8 *)o, 0, 0); return 0;
 }
 
 /* ---------- pictures ---------- */
@@ -473,15 +467,17 @@ static void prof_start(void) {                                 /* only when prof
 }
 static void prof_end(void) { if (!emu_prof) return; extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/profile.raw", home); u32 *p = emu_prof; emu_prof = 0; SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); u32 n = frame_no - prof_from; sceIoWrite(o, &n, 4); sceIoWrite(o, p, PROF_BYTES); sceIoClose(o); }
 void gx_begin(Frame *f, Ctx *c) {
-    if (!started) { started = 1; for (int i = 0; i < 2; i++) { lists[i] = gx_alloc(LIST_BYTES); pools[i] = gx_alloc(POOL_BYTES); if (!lists[i] || !pools[i]) { say("no memory for the lists\n"); finish(); } } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES + SKIN_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); geos = gx_alloc(NGEO * sizeof *geos); strips = gx_alloc(NSTRIP * sizeof *strips); if (!strips) geos = 0; geo_clear(); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
+    if (!started) { started = 1; for (int i = 0; i < 2; i++) { lists[i] = gx_alloc(LIST_BYTES); pools[i] = gx_alloc(POOL_BYTES); if (!lists[i] || !pools[i]) { say("no memory for the lists\n"); finish(); } streams[i] = gx_alloc(STREAM_BYTES); outs[i] = gx_alloc(OUT_BYTES); state_mem[i] = gx_alloc(STATE_BYTES); if (!streams[i] || !outs[i] || !state_mem[i]) { say("no memory for the records\n"); finish(); } }
+        if (me_check) { check_mem = gx_alloc(OUT_BYTES); say("check of the Media Engine: %s\n", check_mem ? "on" : "no memory"); } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES + SKIN_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); geos = gx_alloc(NGEO * sizeof *geos); strips = gx_alloc(NSTRIP * sizeof *strips); if (!strips) geos = 0; geo_clear(); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
         sceGuInit(); sceGuSetCallback(GU_CALLBACK_FINISH, ge_done); sceGuStart(GU_DIRECT, lists[0]); sceGuDispBuffer(W, H, 0, 512); sceGuFinish(); sceGuSync(0, 0); sceGuDisplay(GU_TRUE); }
     { u32 g = G32(0x5b6e0c); if (g >= BASE && g < RAM_TOP + D) *(u8 *)(g + 119) |= 1; }      /* the game's own option "no sound"; many places read the bit directly */
-    fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_light = same_matrix = tex_scaled = 0;
+    fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_matrix = 0; light_list[0] = light_list[1] = 0;
     if (cache_full) { sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); if (skins) memset(skins, 0, NSKIN * sizeof *skins); skin_n = 0; cache_full = 0; n_flush++; }
     sceGuStart(GU_SEND, lists[frame_no & 1]); sceGuDrawBuffer(GU_PSM_5650, (void *)(frame_no % 3 * FB_SIZE), 512); sceGuDepthBuffer((void *)(3 * FB_SIZE), 512);
     sceGuOffset(2048 - W / 2, 2048 - H / 2); sceGuViewport(2048, 2048, W, H); sceGuDepthRange(65535, 0); sceGuScissor(0, 0, W, H); sceGuEnable(GU_SCISSOR_TEST); sceGuEnable(GU_CLIP_PLANES); sceGuEnable(GU_BLEND); sceGuEnable(GU_DITHER); { static const ScePspIMatrix4 dm = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}}; sceGuSetDither(&dm); } sceGuShadeModel(GU_SMOOTH);
     sceGuDisable(GU_CULL_FACE); sceGuDisable(GU_FOG); sceGuDisable(GU_LIGHTING); sceGuColorMaterial(GU_AMBIENT | GU_DIFFUSE); sceGuDepthMask(GU_FALSE); sceGuClearColor(clear_colour); sceGuClearDepth(0); sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
-    ScePspFMatrix4 id = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}; sceGuSetMatrix(GU_VIEW, &id); sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj);
+    ScePspFMatrix4 id = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}; sceGuSetMatrix(GU_VIEW, &id);
+    sp = sp_sent = streams[frame_no & 1]; out_n = state_n = 0; if (me_on) me_begin(sp); sceGuCallList(outs[frame_no & 1]); { u32 *p = record(R_START, W_START, 0); p[1] = (u32)outs[frame_no & 1]; } projection();
 }
 /* FPS counter, the same as in the other ports: 3x5 font at 2x, top right, drawn by the CPU into the finished picture.
    Counts pictures really drawn; the longest interval goes to the log. The file "nofps.txt" switches it off. */
@@ -500,10 +496,20 @@ static void fps_draw(u32 offset) {
     for (int y = -1; y < 11; y++) for (int x = -1; x < 16; x++) fb[(y0 + y) * 512 + x0 + x] = 0;
     for (int d = 1; d >= 0; d--, v /= 10) { if (!d && !v) break; for (int i = 0; i < 60; i++) { int c = i % 6, r = i / 6; if (font[v % 10] >> (14 - (r / 2 * 3 + c / 2)) & 1) fb[(y0 + r) * 512 + x0 + d * 8 + c] = 0xffff; } }
 }
+/* The last record; waits until the Media Engine is through. mecheck.txt: every 16th picture the main CPU does the same work into other memory and compares */
+static void records_end(void) {
+    record(R_END, 1, O_END); record(R_LAST, 1, 0); MeResult r = {0, 0, 0}; const u32 *all = streams[frame_no & 1]; int ok = 0;
+    if (me_on) {
+        sceKernelDcacheWritebackRange(sp_sent, ((u32)sp - (u32)sp_sent + 63) & ~63u); me_publish(sp); u32 t = sceKernelGetSystemTimeLow(); ok = me_wait(&r); t = sceKernelGetSystemTimeLow() - t; me_waits += t; if (t > me_wait_max) me_wait_max = t; me_pics++;
+        if (!ok) { say("the Media Engine does not answer any more\n"); me_stop(); }
+        else if (check_mem && !(frame_no & 15)) { MeResult q = {0, 0, 0}; me_work(all, 0, (u32)check_mem - (u32)outs[frame_no & 1], 0, &q); const u32 *a = (u32 *)((u32)outs[frame_no & 1] | 0x40000000), *b = (u32 *)((u32)check_mem | 0x40000000); u32 d = q.words != r.words; for (u32 i = 0; i < q.words && i < r.words; i++) if (a[i] != b[i]) { if (d++ == 0 && n_differ < 8) say("CHECK word %u: main CPU %08x, Media Engine %08x\n", (unsigned)i, (unsigned)b[i], (unsigned)a[i]); } n_check++; if (d) { if (n_differ++ < 8) say("CHECK picture %u: %u of %u words differ (%u)\n", (unsigned)frame_no, (unsigned)d, (unsigned)q.words, (unsigned)r.words); } }
+    }
+    if (!ok) me_work(all, 0, 0, 0, &r); n_hidden += r.hidden; n_vert += r.verts; n_words += r.words;
+}
 void gx_end(Frame *f, Ctx *c) {
     extern volatile int wd_stop; extern void report_hang(void);
     if (wd_stop == 1) { wd_stop = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending between two pictures\n"); report_hang(); sceDisplayWaitVblankStart(); finish(); }
-    if (!in_frame) return; in_frame = 0; fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
+    if (!in_frame) return; in_frame = 0; records_end(); fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; fps_draw((frame_no - 1) % 3 * FB_SIZE); sceDisplaySetFrameBuf((void *)(0x04000000 + (frame_no - 1) % 3 * FB_SIZE), 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); }
 #ifdef DRAWLOG
     draw_log_end();
@@ -514,6 +520,7 @@ void gx_end(Frame *f, Ctx *c) {
 }
 u32 gx_pictures(void) { return n_full; }
 void gx_report(void) {
+    say("Media Engine: %u pictures, waited for it %u us each, at most %u; %u words of commands in all; checked %u, different %u\n", (unsigned)me_pics, (unsigned)(me_pics ? me_waits / me_pics : 0), (unsigned)me_wait_max, (unsigned)n_words, (unsigned)n_check, (unsigned)n_differ);
     prof_end();
 #ifdef WHY
     if (kept) { u32 n = 0, by = 0, lit = 0, small = 0, twin = 0, twinb = 0, young = 0, youngb = 0;

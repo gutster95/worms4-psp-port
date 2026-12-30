@@ -1,5 +1,5 @@
 TARGET = w4boot
-OBJS = main.o kernel.o hooks.o hw.o gfx.o pad.o fast.o ../core/emu.o ../core/tramp.o
+OBJS = main.o kernel.o hooks.o hw.o gfx.o pad.o fast.o me.o ../core/emu.o ../core/tramp.o
 CFLAGS = -O2 -G0 -Wall
 ifdef TRACEC
 CFLAGS += -DTRACEC -fsanitize-coverage=trace-pc
@@ -12,7 +12,8 @@ CFLAGS += -DDRAWLOG
 endif
 BUILD_PRX = 1
 PSP_FW_VERSION = 660
-LIBS = -lpspgu -lpspctrl -lpspge -lpspdisplay -lpsppower -lm
+ME = ../../build/me-core
+LIBS = $(ME)/build/libme-core.a $(ME)/build/libme-core-lib.a -lpspkubridge -lpspgu -lpspctrl -lpspge -lpspdisplay -lpsppower -lm
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = W4 boot
 PSP_LARGE_MEMORY = 1
@@ -20,3 +21,7 @@ PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
 
 $(OBJS): boot.h ../core/emu.h ../core/watchdog.h
+
+# runs on the Media Engine: no calls into libc, not even made by the compiler
+me.o: CFLAGS += -fno-pic -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -fno-sanitize-coverage=trace-pc -I$(ME)
+me.o gfx.o main.o: me.h
