@@ -7,6 +7,8 @@ same author: GT2, NFS3 (PS1 recompilation), NFS Porsche. Repo: github.com/gutste
 * Never commit game data or anything made from it: `ISO/`, `disc/`, `build/`, `emu/` are ignored. No game scripts,
   textures, screenshots or disassembly listings either. Check `git status` before every commit.
 * The real PSP is the truth. PPSSPP hides bugs (foreign stack pointers, caches) and is far too fast.
+* The PSP runs at 444 MHz (the user's decision, through ARK-5, set by the game at the start; `clock.txt`: other MHz). ARK keeps it until the PSP is restarted, so
+  `clock.txt` with 333 only works after a restart. Compare only runs with the same clock (first line of `psp_prof.sh`).
 * Order for every change: PC comparison (`diffcmp.sh`) -> PPSSPP -> real PSP. Always with the watchdog (`seconds.txt`).
 * Measure first, then optimise; judge by the worst frame (33.3 ms). Keep docs/DEVLOG.md and docs/ARCHITECTURE.md current.
 * The FPS counter looks like in the other ports: small white number, top right. Do not restyle it.

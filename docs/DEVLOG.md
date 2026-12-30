@@ -119,8 +119,9 @@
 * What the last three gain on the PSP: nothing measurable. Over 900 draws 13.2 fps before, 13.2 after; 200 draws 20.5 and 20.5. Same build with and without runs:
   13.0 and 13.0. The time is spread over hundreds of functions and 59 % of it is waiting for memory; single passes are too small a share.
 * Known fault: small black dots and cracks in the sky of the menu.
-* Overclocked for one run, with the user's consent: 444 MHz through ARK-5 (`runtime/oc`; `oc.txt` with the MHz next to the program, `psp.sh` loads the module).
+* Overclocked for one run, with the user's consent: 444 MHz through ARK-5 (`runtime/oc`, started by hand).
   Counted 439.5 instead of 331 million cycles a second. Over 900 draws 13.2 -> 20.0 fps, 300-600 draws 15.9 -> 22.0, 200 draws 20.5 -> 28.2; GE 21.2 -> 14.5 ms.
   98 s without a fault, sound without gaps. More than the clock alone (1.33) explains. Two guesses, not checked: work done per second and not per
   picture weighs less, or the bus runs below 166 MHz in the normal state. To check: clock registers during a normal run after a restart.
   ARK goes back to 333 MHz only with a restart: do not measure before that.
+* 444 MHz is the default now (the user's decision): `clock_up()` in main.c asks ARK for it; other firmwares stay at 333. All measurements from here on at 444.

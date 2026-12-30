@@ -13,7 +13,7 @@ endif
 BUILD_PRX = 1
 PSP_FW_VERSION = 660
 ME = ../../build/me-core
-LIBS = $(ME)/build/libme-core.a $(ME)/build/libme-core-lib.a -lpspkubridge -lpspgu -lpspctrl -lpspaudio -lpspge -lpspdisplay -lpsppower -lm
+LIBS = $(ME)/build/libme-core.a $(ME)/build/libme-core-lib.a -lpspkubridge -lpspsystemctrl_user -lpspgu -lpspctrl -lpspaudio -lpspge -lpspdisplay -lpsppower -lm
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = W4 boot
 PSP_LARGE_MEMORY = 1

@@ -45,11 +45,20 @@ void trace_picture(u32 draws) {                                  /* after every 
     u32 *b = (u32 *)TRBUF; if (!tracing) return; u32 n = tr_seen += draws > 300 || tr_seen >= 30;
     if (n >= 30 && n <= 33) { b[2 + 0] = n; if (n == 30) b[1] = 2; else if (b[0] < TREND - 0x1c0000 && n < 33) { *(unsigned short *)b[0] = 0xffff; b[0] += 2; } else { b[1] = 0; char s[160]; snprintf(s, sizeof s, "%s/trace.raw", home); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, b + 4, b[0] - TRBUF - 16); sceIoClose(o); say("trace: %u entries\n", (unsigned)(b[0] - TRBUF - 16) / 2); tracing = 0; } }
 }
+/* 444 MHz is what the game runs at (the user's decision; 333 is too slow). Only ARK-5 can do it, in steps from 333; elsewhere it stays at 333. ARK keeps
+   the clock until the PSP is restarted, so it may already be up. clock.txt: another number of MHz. */
+extern void sctrlHENSetSpeed(int cpu, int bus); extern u32 sctrlHENGetSpeed(void);
+static void clock_up(void) {
+    int mhz = 444; char t[8] = {0}; SceUID o = sceIoOpen("clock.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); sscanf(t, "%d", &mhz); } if (mhz > 444) mhz = 444;
+    if (sceIoDevctl("kemulator:", 3, 0, 0, 0, 0) == 0) { scePowerSetClockFrequency(333, 333, 166); say("clock: emulator\n"); return; }
+    u32 was = sctrlHENGetSpeed(); if (was > 333) { say("clock: %u MHz already, %d asked for\n", (unsigned)was, mhz); return; }
+    scePowerSetClockFrequency(333, 333, 166); if (mhz > 333) { sctrlHENSetSpeed(mhz, mhz / 2); sceKernelDelayThread(100000); } say("clock: %u MHz, before %u, %d asked for\n", (unsigned)sctrlHENGetSpeed(), (unsigned)was, mhz);
+}
 int main(void) {
     getcwd(home, sizeof home);
     SceUID m = sceKernelAllocPartitionMemory(2, "w4", PSP_SMEM_Addr, HOT + HOT_SIZE - BASE, (void *)BASE);   /* first of all: the heap goes behind it */
     if (m >= 0) trace_memory();
-    out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); wd_report = report; { SceUID w = sceIoOpen("seconds.txt", PSP_O_RDONLY, 0); char t[8] = {0}; int k = 5; if (w >= 0) { sceIoRead(w, t, 7); sceIoClose(w); sscanf(t, "%d", &k); } watchdog(k, out); } { SceUID o = sceIoOpen("oc.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoClose(o); say("clock left as it is\n"); } else scePowerSetClockFrequency(333, 333, 166); }
+    out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); wd_report = report; { SceUID w = sceIoOpen("seconds.txt", PSP_O_RDONLY, 0); char t[8] = {0}; int k = 5; if (w >= 0) { sceIoRead(w, t, 7); sceIoClose(w); sscanf(t, "%d", &k); } watchdog(k, out); } clock_up();
     say("free %u\n", (unsigned)sceKernelMaxFreeMemSize());
     if (m < 0) { say("no memory %08x\n", m); finish(); }
     memset((void *)BASE, 0, HOT + HOT_SIZE - BASE);
