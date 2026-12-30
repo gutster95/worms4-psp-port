@@ -31,7 +31,11 @@ __attribute__((noinline)) static u32 job_list(u32 set) {                        
     }
     return h;
 }
-static u32 (*const jobs[])(u32) = {job_count, job_read, job_list}; static const char *const names[] = {"count", "misses", "list"};
+/* Reach: read, write and run code at any address (the game's memory lies at 0x08900000 to 0x0b800000) */
+__attribute__((noinline)) static u32 job_sum(u32 at) { u32 h = 0; const u32 *p = (const u32 *)at; for (int i = 0; i < 1024; i++) h = h * 33 + p[i]; return h; }
+__attribute__((noinline)) static u32 job_fill(u32 at) { u32 *p = (u32 *)at; for (int i = 0; i < 1024; i++) p[i] = at + i * 13; return at; }
+__attribute__((noinline)) static u32 job_run(u32 at) { return ((u32 (*)(u32))at)(5); }
+static u32 (*const jobs[])(u32) = {job_count, job_read, job_list, job_sum, job_fill, job_run}; static const char *const names[] = {"count", "misses", "list"};
 
 __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
     volatile Shared *s = SH; u32 seen = 0; s->alive = 1; meLibSync();
@@ -64,6 +68,16 @@ int main(void) {
             say("%-7s main CPU %6u us, Media Engine %6u us; both at once: main CPU %6u, all done %6u; %s\n", names[j], (unsigned)cpu, (unsigned)me, (unsigned)both_cpu, (unsigned)both, !ok ? "NO ANSWER" : a == b && same ? "results equal" : "RESULTS DIFFER");
         }
         { u32 t = now(); for (int i = 0; i < 100; i++) { me_start(1, 0); if (!me_wait(SH->seq)) break; } say("100 miss jobs in a row %u us\n", (unsigned)(now() - t)); }
+        SceUID b = sceKernelAllocPartitionMemory(2, "reach", PSP_SMEM_Low, 1024, 0); u32 low = (u32)sceKernelGetBlockHeadAddr(b), size = sceKernelMaxFreeMemSize() & ~0xffffu; sceKernelFreePartitionMemory(b);
+        b = sceKernelAllocPartitionMemory(2, "reach", PSP_SMEM_Low, size, 0); say("block of %u KB, lowest free address %08x: %08x\n", (unsigned)size >> 10, (unsigned)low, b);
+        if (b >= 0) { u32 base = ((u32)sceKernelGetBlockHeadAddr(b) + 0xffff) & ~0xffffu, end = (u32)sceKernelGetBlockHeadAddr(b) + size - 0x10000; int alive = 1;
+            for (u32 a = base; a < end && alive; a = a == base ? (base & ~0x3fffffu) + 0x400000 : a + 0x400000) {
+                for (int i = 0; i < 1024; i++) ((u32 *)a)[i] = a ^ i * 7; sceKernelDcacheWritebackInvalidateAll();
+                me_start(3, a); alive = me_wait(SH->seq); int read = alive && SH->result == job_sum(a), wrote = 0, ran = 0; sceKernelDcacheWritebackInvalidateAll();
+                if (alive) { me_start(4, a); alive = me_wait(SH->seq); sceKernelDcacheInvalidateRange((void *)a, 4096); wrote = alive; for (int i = 0; i < 1024; i++) wrote &= ((u32 *)a)[i] == a + i * 13; }
+                if (alive) { memcpy((void *)(a + 8192), (void *)job_count, 256); sceKernelDcacheWritebackInvalidateAll(); sceKernelIcacheInvalidateAll(); me_start(5, a + 8192); alive = me_wait(SH->seq); ran = alive && SH->result == job_count(5); }
+                say("%08x: read %s, write %s, run code %s%s\n", (unsigned)a, read ? "ok" : "WRONG", wrote ? "ok" : "WRONG", ran ? "ok" : "WRONG", alive ? "" : "  NO ANSWER"); }
+        }
         me_stop(); say("halted %d\n", (int)SH->halted);
     }
     say("done\n"); wd_stop = 2; sceIoClose(out); sceKernelExitGame(); return 0;

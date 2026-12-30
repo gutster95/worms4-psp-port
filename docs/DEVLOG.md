@@ -89,3 +89,6 @@
   (`1df4f0`), 3 to 7 ms: 7 rays, 4 times a picture, nearly the same ones. `n_ray`: a camera ray that was free in this picture and has moved
   less than 4 units counts as free, hits are always computed (`rays.txt`: all rays). 16,600 of 26,200 rays saved. PSP: 200 draws 19-22 -> 20-23 fps, 910
   draws about 0.5 fps more. The camera turns a few pixels differently; weapons and worms use all rays as before.
+* Media Engine, reach (`runtime/metest`, PSP-3000, large memory): it reads, writes and runs code everywhere between 0x08910000 and 0x0bc00000, tested
+  every 4 MB. The limit at 0x09000000 in the adopted notes does not apply to the start code used here. So it can work on the game's own
+  data and run translated code, as long as that uses no VFPU and no system calls. Aim: drawing (28-31 ms at 200 draws) beside the logic (19-22 ms).
