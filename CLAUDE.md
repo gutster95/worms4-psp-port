@@ -26,6 +26,7 @@ for the PSP by a converter on the PC, 16:9.
 * `bash tools/run/psp.sh w4boot 75`: run on the PSP through PSPLink; log in `build/host/results.txt`
 * `bash tools/run/psp_prof.sh <run s> <start s> <sampling s> <name>`: the same with the sampling profiler (`runtime/samp`);
   evaluate again with `python -I tools/analysis/samp.py build/samples_<name>.raw 40 <from s> <to s>`
+* `bash tools/run/phases.sh <name> ["functions"] ["start end" pairs]`: ms and calls per picture of the phases on the PSP, as a table
 * `bash tools/run/diffcmp.sh`: original against translation on the PC for the functions in `build/funcs.txt`; compares the
   image in `build/before` with the new one and lists what got worse. About 270 of 929 differ in both because the test
   feeds garbage pointers.

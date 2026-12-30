@@ -134,3 +134,8 @@
 * PS (HOME) button: exit callback, the game ends between two pictures and halts the Media Engine first. Tested with `EXTRA=-DHOMETEST=20` (calls the callback by itself); after such a
   build touch main.c, make does not see that EXTRA changed.
 * Media Engine `start -6`: seen twice, both times after the game before had been cut off by a reset while the Media Engine worked. The run after that starts it again. Let runs end by themselves.
+* `tools/run/phases.sh <name> [functions] [kids]`: stop watches on the PSP as a table by load (light, middle, heavy). At 444 MHz, heavy, 38.8 ms a picture: game logic (`3bbe98`)
+  14.4 (scheduler `58c3f0` 9.3, of that the camera `145110` 4.1 in 4 calls), drawing pass 9.8, visibility 7.2, figures `3f0430` 2.7 (43 of them), spheres 2.4.
+* The scheduler keeps its tasks in a sorted list: time, then the class name (300 `strcmp` a picture), then number; every task is searched for and put in again each step. Next to rewrite.
+* Figures (`n_figure`): the idea that every figure is posed twice a picture (two logic steps) was wrong, 43 of 59,694 calls. But of 42 figures in the test match only 8 are worms;
+  those not in view are posed every 4th picture: 10,924 of 48,385 left out, heavy 40.3 -> 39.8 ms (one run each, with watches). No change in the test pictures but the known ones.

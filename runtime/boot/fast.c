@@ -131,8 +131,11 @@ u32 n_matrix(u32 vis, u32 node) {                                               
         " vtfm4.q C200, E000, C100\n vtfm4.q C210, E000, C110\n vtfm4.q C220, E000, C120\n vtfm4.q C230, E000, C130\n sv.q C200, 48(%1)\n sv.q C210, 64(%1)\n sv.q C220, 80(%1)\n sv.q C230, 96(%1)" : : "r"(W32(s, 56)), "r"(node) : "memory");
     return n_culled(vis, node);
 }
+/* Which animated figures were drawn (or seen by any view) lately: written here, read by n_figure */
+extern u32 pic_no; static struct { u32 node, pic, me, posed; } figs[256];
+#define FIG(node) (figs + (((node) >> 4 ^ (node) >> 12) & 255))
 u32 n_switches(u32 vis, u32 node) {                                                                /* 434248: a node that can be hidden or can switch states off */
-    u32 s = vis ? vis - 4 : 0; if (B8(node, 11) & 4) return 0; u32 old = W32(s, 44); if (old && !visible(s, node + 20)) return 0;
+    u32 s = vis ? vis - 4 : 0; if (B8(node, 11) & 4) return 0; u32 old = W32(s, 44); if (old && !visible(s, node + 20)) return 0; if (FIG(node)->node == node) FIG(node)->pic = pic_no;
     u32 fl = B8(node, 11), a = B8(s, 67) != 0, b, one = W32(node, 48), r; if (fl & 32) B8(s, 67) = 0; b = B8(s, 68); if (fl & 64) B8(s, 68) = 0;
     if (one) { W32(s, 24) = node; r = visit(vis, one, *(u32 **)(vis + 24)); } else r = children(vis, W32(node, 44));
     B8(s, 68) = b; W32(s, 44) = old; B8(s, 67) = a; return r;
@@ -157,6 +160,19 @@ u32 n_bounds(u32 vis, u32 node) {                                               
         } else { n_changed++; n_jumped++; }
     }
     for (int i = 0; i < 4; i++) ((u32 *)(node + 20))[i] = w[i]; node_call(s, (u32)c, VT(s, 68)); if (W32(s, 88) & 8) W32(node, 40) = 0; return 0;
+}
+
+/* 3f0430(figure, seconds): the figure's time goes on, then its animation puts every bone in place. About 43 figures in a match, most of them not in view
+   (trees, crates, parts of the menus): those are posed every 4th picture only, their time goes on. The time is absolute, so nothing is lost.
+   Never twice a picture. slow.txt with 3f0430: as in the original. */
+extern u32 node_call(u32 a, u32 b, u32 fn), hot_addr(u32 a); extern u32 node_callf(u32 a, u32 b, u32 fn, float x); u32 n_poses, n_poses_saved;
+u32 n_figure(u32 me, float dt) {
+    static u32 h_bone; float t = *(float *)(me + 200) += dt; u32 node = W32(me, 120); n_poses++; if (!h_bone) h_bone = hot_addr(0x3e4878);
+    if (FIG(node)->node == node && FIG(node)->me == me) { u32 age = pic_no - FIG(node)->posed; if (!age || (pic_no - FIG(node)->pic > 1 && age < 4)) { n_poses_saved++; return 0; } }
+    else { FIG(node)->node = node; FIG(node)->me = me; FIG(node)->pic = pic_no; } FIG(node)->posed = pic_no;
+    u32 a = W32(me, 196); node_callf(a, a, VT(a, 40), t); a = W32(me, 196); node_call(a, (B8(W32(me, 120), 11) >> 5 & 1) ^ 1, VT(a, 36));
+    if (!(B8(W32(me, 120), 11) >> 5 & 1)) for (u32 i = 0; i < (u32)((s32)(W32(me, 108) - W32(me, 104)) >> 2); i++) node_call(me, i, h_bone);
+    u32 out[16] __attribute__((aligned(16))); a = W32(me, 196); node_call(a, (u32)out, VT(a, 44)); return 0;
 }
 
 /* The visitor's own sphere (+44) and the box around it (+60): 42e350 returns the sphere, 42e358 sets both */

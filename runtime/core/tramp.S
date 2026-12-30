@@ -190,6 +190,8 @@ node_call3:
     addiu $sp, $sp, 32
 /* u32 node_call(a0, a1, u32 fn): from C code that runs in place of a game function (gp still is the game's); only aligns the stack */
     .globl node_call
+    .globl node_callf          /* the same with a float argument, which comes and goes in f12 */
+node_callf:
 node_call:
     addiu $sp, $sp, -32
     sw $16, 16($sp)
