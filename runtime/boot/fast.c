@@ -137,18 +137,32 @@ u32 n_switches(u32 vis, u32 node) {                                             
     if (one) { W32(s, 24) = node; r = visit(vis, one, *(u32 **)(vis + 24)); } else r = children(vis, W32(node, 44));
     B8(s, 68) = b; W32(s, 44) = old; B8(s, 67) = a; return r;
 }
+/* The game never marks a sphere as done (the visitor's flags at +88 are 0) and computes all of them again every picture. A child whose whole
+   subtree came out the same 8 times is not visited any more, its sphere is remembered; it is looked at again when that is 4 pictures old (by age:
+   when a parent is looked at, its children are due as well). What starts to move there is noticed at most 3 pictures late.
+   Small changes (less than a quarter of the radius: parts of animated figures) are followed every second picture. norest.txt: off. */
+#define NREST 4096
+typedef struct { u32 node, last, same, slow; u32 c[4]; } Rest; static Rest *rest; static u32 n_changed, n_jumped; u32 pic_no, n_resting, n_spheres; int rest_off;
 u32 n_bounds(u32 vis, u32 node) {                                                                  /* 42d850: sphere around all children */
     u32 s = vis ? vis - 4 : 0; if (!W32(node, 40)) { node_call(s, node + 20, VT(s, 68)); return 0; }
-    float c[4]; u32 *w = (u32 *)c; const u32 *z = &G32(0x98dfc0); if (B8(s, 85)) z = (u32 *)node_call(s, 0, VT(s, 64)); for (int i = 0; i < 4; i++) w[i] = z[i];
+    float c[4]; u32 *w = (u32 *)c; const u32 *z = &G32(0x98dfc0); int plain = !B8(s, 85) && !rest_off; if (!plain) z = (u32 *)(B8(s, 85) ? node_call(s, 0, VT(s, 64)) : 0x98dfc0 + D); for (int i = 0; i < 4; i++) w[i] = z[i];
     u32 list = W32(node, 44), *q = (u32 *)(list + 64), *e = q + W32(list, 24); const u32 *tbl = *(u32 **)(s + 28);
-    for (; q != e; q++) { u32 r = visit(vis, *q, tbl); if ((s32)r < 0) return r; n_union(c, c, (float *)(s + 44)); }
+    for (; q != e; q++) {
+        u32 ch = *q; Rest *k = rest + ((ch >> 4 ^ ch >> 14) & (NREST - 1)), *k2 = (Rest *)((u32)k ^ sizeof *k); n_spheres++; if (k->node != ch && (k2->node == ch || k2->last < k->last)) k = k2;
+        if (plain && k->node == ch) { u32 age = pic_no - k->last; if (age < 4 && (k->same >= 8 || (k->slow && age < 2))) { n_resting++; n_union(c, c, (float *)k->c); continue; } } else { k->node = ch; k->same = k->slow = 0; }
+        u32 before = n_changed, jumped = n_jumped, r = visit(vis, ch, tbl); if ((s32)r < 0) return r; n_union(c, c, (float *)(s + 44));
+        if (k->node == ch) {
+            const u32 *n = (u32 *)(s + 44); u32 d = 0; const float *a = (float *)k->c, *b = (float *)n; float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2], t = a[3] - b[3]; int jump = !(16.0f * (x * x + y * y + z * z + t * t) <= b[3] * b[3]) && !(a[3] < 0 && b[3] < 0);
+            for (int i = 0; i < 4; i++) { d |= k->c[i] ^ n[i]; k->c[i] = n[i]; } n_changed += d != 0; n_jumped += jump; k->same = before == n_changed ? k->same + 1 : 0; k->slow = jumped == n_jumped; k->last = k->same == 8 ? pic_no - (ch >> 5 & 3) : pic_no;
+        } else { n_changed++; n_jumped++; }
+    }
     for (int i = 0; i < 4; i++) ((u32 *)(node + 20))[i] = w[i]; node_call(s, (u32)c, VT(s, 68)); if (W32(s, 88) & 8) W32(node, 40) = 0; return 0;
 }
 
 /* The visitor's own sphere (+44) and the box around it (+60): 42e350 returns the sphere, 42e358 sets both */
 extern u32 node_call3(u32 a, u32 b, u32 c, u32 fn), hot_addr(u32 a);
-static u32 h_get, h_put, h_angles, h_queue;
-void fast_init(void) { { char t[8] = {0}; SceUID o = sceIoOpen("tiny.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); tiny_px = 0; for (char *c = t; *c >= '0' && *c <= '9'; c++) tiny_px = tiny_px * 10 + (*c - '0'); } } h_get = hot_addr(0x42e350); h_put = hot_addr(0x42e358); h_angles = hot_addr(0x42beb0); h_queue = hot_addr(0x4339b8); }
+static u32 h_get, h_put, h_angles, h_queue, h_record;
+void fast_init(void) { static Rest table[NREST] __attribute__((aligned(64))); rest = table; { char t[8] = {0}; SceUID o = sceIoOpen("tiny.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); tiny_px = 0; for (char *c = t; *c >= '0' && *c <= '9'; c++) tiny_px = tiny_px * 10 + (*c - '0'); } } h_get = hot_addr(0x42e350); h_put = hot_addr(0x42e358); h_angles = hot_addr(0x42beb0); h_queue = hot_addr(0x4339b8); h_record = hot_addr(0x4e8c98); { SceUID o = sceIoOpen("norest.txt", PSP_O_RDONLY, 0); if (o >= 0) { rest_off = 1; sceIoClose(o); } } }
 static inline const u32 *sphere_get(u32 s) { u32 fn = VT(s, 64); return fn == h_get ? (const u32 *)(s + 44) : (const u32 *)node_call(s, 0, fn); }
 static inline void copy4(u32 *a, const u32 *b) { u32 x = b[0], y = b[1], z = b[2], w = b[3]; a[0] = x; a[1] = y; a[2] = z; a[3] = w; }
 static void sphere_put(u32 s, u32 from) {
@@ -187,11 +201,28 @@ u32 n_pose3(u32 vis, u32 node) {                                                
 u32 n_inner(u32 vis, u32 node) {                                                                   /* 436f10: children of the node being visited */
     u32 s = vis - 4, old = W32(s, 172), at = W32(vis, 20), r = 0; W32(s, 172) = node; if (at) r = children(vis, W32(at, 44)); W32(s, 172) = old; return r;
 }
+/* 4339b8(visitor, list, node): one entry (matrix, lights, material, depth) into a list of things to draw. The rare cases (a new set of lights, a
+   vector or block that has to grow) stay with the original, before anything was changed. */
+u32 n_queued, n_queue_slow;
+static void enqueue(u32 s, u32 id, u32 node) {
+    u32 l = W32(s, 292) + id * 16, mode = W32(l, 12); if (mode == 3) return; n_queued++;
+    int fresh = W32(s, 48) != W32(s, 52), room = !fresh || (W32(s, 208) != 512 && W32(s, 252) != W32(s, 256));
+    if (((u32 *)W32(s, 276))[*(u16 *)(s + 288)] != W32(s, 172) || !room || W32(l, 4) == W32(l, 8)) { n_queue_slow++; node_call3(s, id, node, h_queue); return; }
+    u32 in = W32(s, 44) ? 63 : 0, m = W32(s, 60);
+    if (fresh) {
+        u32 i = W32(s, 208); m = *(u32 *)W32(s, 204) + i * 112; W32(s, 208) = i + 1; memcpy((void *)(m + 32), (void *)W32(s, 56), 64); *(u16 *)(m + 96) = in; W32(s, 60) = m;
+        u32 e = W32(s, 252); *(u32 *)e = m; W32(s, 252) = e + 4; W32(s, 52) = W32(s, 48);
+    } else if (m) *(u16 *)(m + 96) |= in;
+    u32 b = W32(s, 244), r; if (b && 16 < W32(b, 8) - W32(b, 12)) { r = W32(b, 12); W32(b, 12) = r + 16; } else r = node_call(s + 240, 16, h_record);
+    if (!mode) W32(r, 8) = 0; else if (mode < 3) { const float *a = (float *)W32(s, 56), *c = (float *)(node + 20); *(float *)(r + 8) = c[0] * a[2] + c[1] * a[6] + c[2] * a[10] + a[14]; }
+    W32(r, 12) = ((W32(s, 252) - W32(s, 248)) / 4 - 1 & 0xffff) | (*(u16 *)(s + 288) & 0x1ff) << 16 | (W32(s, 272) & 63) << 25 | (W32(r, 12) & 0x80000000); W32(r, 4) = node; W32(r, 0) = W32(s, 236);
+    u32 e = W32(l, 4); *(u32 *)e = r; W32(l, 4) = e + 4;
+}
 u32 n_collect(u32 vis, u32 node) {                                                                 /* 434750: a shape in view goes to the list of things to draw */
     u32 s = vis - 4, old = W32(s, 44), one = W32(node, 52); if (tiny(s, (float *)(node + 20))) return 0;
     if (old) { if (!visible(s, node + 20)) return 0; W32(s, 44) = old; if (one && visit(vis, one, *(u32 **)(vis + 24))) return 0; } else if (!one) return 0;
     u32 id = (W32(node, 60) & 6) == 2 ? B8(s, 309) : B8(s, 308), mat = W32(node, 56); if (mat) visit(vis, mat, *(u32 **)(vis + 24)); else *(u16 *)(s + 236) = *(u16 *)(s + 238) = 0;
-    node_call3(s, id, node, h_queue); return 0;
+    enqueue(s, id, node); return 0;
 }
 
 /* 473dd0(owner, index, &value, &key): entry number index of a map. The original walks there from the first one every time and is asked for all

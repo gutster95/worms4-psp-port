@@ -510,7 +510,7 @@ void gx_end(Frame *f, Ctx *c) {
 #endif
     if (n_draw) { extern void trace_picture(u32); trace_picture(n_draw); }
     { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 60 == 0 && full >= 480 && full <= 1140) { last = full; sceDisplayWaitVblankStart(); shot(full / 60 - 7); } }
-    sceKernelDcacheWritebackAll(); ge_start = sceKernelGetSystemTimeLow(); sceGuSendList(GU_TAIL, lists[frame_no & 1], 0); frame_no++; t_frame = sceKernelGetSystemTimeLow();
+    sceKernelDcacheWritebackAll(); ge_start = sceKernelGetSystemTimeLow(); sceGuSendList(GU_TAIL, lists[frame_no & 1], 0); frame_no++; { extern u32 pic_no; pic_no = frame_no; } t_frame = sceKernelGetSystemTimeLow();
 }
 u32 gx_pictures(void) { return n_full; }
 void gx_report(void) {
