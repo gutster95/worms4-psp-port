@@ -64,6 +64,22 @@ def writes(w):
     return {w >> 16 & 31}
 def uses(w):
     o = w >> 26; return {w >> 21 & 31, w >> 16 & 31} | ({w >> 11 & 31} if o in (0, 28) else set())
+def first_half(n):
+    """n: one of ldl/ldr/sdl/sdr. The other half of the same unaligned access if it always follows (at most 4 instructions on, also in the
+    delay slot of a branch) and nothing between them can tell whether the access is done at once"""
+    w = W[n]; o, b, r = w >> 26, w >> 21 & 31, w >> 16 & 31; pair = {0x1a: 0x1b, 0x1b: 0x1a, 0x2c: 0x2d, 0x2d: 0x2c}.get(o)
+    if pair is None or slow.get(n) != 'mem' or n and br[n - 1] or 31 in (b, r) or o < 32 and r == b: return None
+    want = sx(w) + (-7 if o in (0x1a, 0x2c) else 7)
+    for m in range(n + 1, min(n + 5, N)):
+        v = W[m]; q = v >> 26
+        if B + m * 4 in tg: return None
+        if q == pair and v >> 16 & 1023 == w >> 16 & 1023 and sx(v) == want: return m if slow.get(m) == 'mem' else None
+        if br[m]:                              # only as the last instruction before the delay slot, and not a 'likely' one
+            if q in (20, 21, 22, 23) or q == 1 and v >> 17 & 1 or q in (17, 18) and v >> 17 & 1: return None
+            v2 = W[m + 1]
+            return m + 1 if v2 >> 26 == pair and v2 >> 16 & 1023 == w >> 16 & 1023 and sx(v2) == want and slow.get(m + 1) == 'mem' and B + m * 4 + 4 not in tg and not (o < 32 and r in uses(v)) else None
+        if q >= 0x20 or 0x1a <= q <= 0x1f or q in (16, 17, 18) or q == 0 and v & 63 in (12, 13, 15) or {b, r} & writes(v) or o < 32 and r in uses(v): return None
+    return None
 def ops(seq):
     """code for a list of instruction indices (no branches)"""
     c = []; p = 0
@@ -100,8 +116,10 @@ def ops(seq):
                 if pair:
                     want = lo if o in (0x1a, 0x2c) else lo + 7
                     if nx >> 26 != pair or nx >> 16 & 1023 != w >> 16 & 1023 or sx(nx) != want or (o < 32 and r == b):
-                        c += [lw(s1, -8, 29), lw(s2, -12, 29)] + helper([n]) + [sw(s1, -8, 29), sw(s2, -12, 29), lw(s1, 0, 26)]; m += 1; continue
-                    m += 2
+                        if any(first_half(k) == n for k in range(max(0, n - 4), n)): st['split pairs'] += 1; m += 1; continue     # the other half did it all
+                        if first_half(n) is None: c += [lw(s1, -8, 29), lw(s2, -12, 29)] + helper([n]) + [sw(s1, -8, 29), sw(s2, -12, 29), lw(s1, 0, 26)]; m += 1; continue
+                        m += 1
+                    else: m += 2
                 else: m += 1
                 if o == 0x37: c += [lw(s2, lo + 4, b), sw(s2, HI(r), s1), lw(r, lo, b), sw(r, TAG(r), s1)] if r else []
                 elif o == 0x3f: c += [sw(r, lo, b)] + (hi(n, r) + [sw(s2, lo + 4, b)] if r else [sw(0, lo + 4, b)])
@@ -132,6 +150,16 @@ LOGIC = {0x24, 0x25, 0x26, 0x27}
 MMIW = {(8, 0): 0x21, (8, 1): 0x23, (9, 18): 0x24, (9, 19): 0x26, (41, 18): 0x25, (41, 19): 0x27}            # paddw psubw pand pxor por pnor
 MMIP = {(9, 14): ('t0', 't1', 's0', 's1'), (41, 14): ('s2', 's3', 't2', 't3'), (8, 18): ('t0', 's0', 't1', 's1'),   # pcpyld pcpyud pextlw
         (40, 18): ('t2', 's2', 't3', 's3'), (8, 19): ('t0', 't2', 's0', 's2')}                                    # pextuw ppacw
+def vu(w):
+    """VU0 macro instruction as (operation, component of the second operand or None, to the accumulator?)"""
+    if w >> 25 & 1 == 0: return None
+    f = w & 63
+    if f < 60:
+        if f < 16 or 24 <= f < 28: return ('add', 'sub', 'madd', 'msub', '', '', 'mul')[f >> 2], f & 3, False
+        return {40: ('add', None, False), 41: ('madd', None, False), 42: ('mul', None, False), 44: ('sub', None, False), 45: ('msub', None, False)}.get(f)
+    e = w >> 4 & 0x7c | w & 3
+    if e < 16 or 24 <= e < 28: return ('add', 'sub', 'madd', 'msub', '', '', 'mul')[e >> 2], e & 3, True
+    return {40: ('add', None, True), 41: ('madd', None, True), 42: ('mul', None, True), 44: ('sub', None, True), 45: ('msub', None, True), 47: ('nop', None, False), 48: ('move', None, False)}.get(e)
 def can_inline(n):
     """can instruction n (slow kind 'gen') be written as native code?"""
     w = W[n]; o, f, sa = w >> 26, w & 63, w >> 6 & 31; rs, rt, rd = w >> 21 & 31, w >> 16 & 31, w >> 11 & 31
@@ -140,6 +168,7 @@ def can_inline(n):
     if o == 0x1f: return True
     if o == 0x36: return rt != 0
     if o == 0x3e: return rt != 0
+    if o == 0x12 and vu(w): return True
     if o == 0x12: return rs == 5 and rd != 0 or rs == 1 and rt not in (0, 29) and rd != 0
     if o == 0x1c: return rd not in (0, 29) and ((f, sa) in MMIW or (f, sa) in MMIP)
     if o == 0x11: return f == 22
@@ -153,6 +182,8 @@ def native_group(grp, cond=False):
     free = [r for r in SCR if r not in used]; c = []; top = 0
     if len(free) < 7: return None
     C, a, b, e, f2, g2, h2 = free[:7]
+    fused = {q for n in grp if W[n] >> 26 == 0x11 for q in (W[n] >> 6 & 31, W[n] >> 11 & 31, W[n] >> 16 & 31)}
+    FS = [q for q in range(20) if q not in fused][-3:]; fpu = any(W[n] >> 26 == 0x12 and vu(W[n]) and vu(W[n])[0] not in ('nop', 'move') for n in grp)
     def hi(n, r, to):                          # upper half of r -> (code, register that holds it)
         if r == 0: return [], 0
         z = state(n, r)
@@ -165,6 +196,7 @@ def native_group(grp, cond=False):
         if k == 0: return [], r
         if k == 1: return hi(n, r, to)
         return [lw(to, Q2(r) if k == 2 else Q3(r), C)], to
+    if fpu: c += [R(57, 29, q, -48 - 4 * k) for k, q in enumerate(FS)]
     for n in grp:
         w = W[n]; o, f, sa = w >> 26, w & 63, w >> 6 & 31; rs, rt, rd = w >> 21 & 31, w >> 16 & 31, w >> 11 & 31; im = sx(w)
         if cond:
@@ -219,6 +251,23 @@ def native_group(grp, cond=False):
                 else: c1, x1 = hi(n, rt, b); c += c1 + [lw(e, Q2(rt), C), lw(f2, Q3(rt), C), sw(rt, 0, a), sw(x1, 4, a), sw(e, 8, a), sw(f2, 12, a)]
             elif o == 0x36: c += [lw(b, 0, a), lw(e, 4, a), lw(f2, 8, a), lw(g2, 12, a), sw(b, VF(rt), C), sw(e, VF(rt) + 4, C), sw(f2, VF(rt) + 8, C), sw(g2, VF(rt) + 12, C)]
             else: c += [lw(b, VF(rt), C), lw(e, VF(rt) + 4, C), lw(f2, VF(rt) + 8, C), lw(g2, VF(rt) + 12, C), sw(b, 0, a), sw(e, 4, a), sw(f2, 8, a), sw(g2, 12, a)]
+        elif o == 0x12 and vu(w):              # each component with the FPU; ACC is at 0x428
+            kind, bc, toacc = vu(w); X, Y, Z = FS; lc = lambda r, at: R(49, C, r, at); fp = lambda fn, d, s_, t: 17 << 26 | 16 << 21 | t << 16 | s_ << 11 | d << 6 | fn
+            dest = 0x428 if toacc else VF(rt if kind == 'move' else sa)
+            if kind == 'nop' or not toacc and (rt if kind == 'move' else sa) == 0: continue
+            if kind == 'move':
+                for k in range(4):
+                    if rs >> 3 - k & 1: c += [lw(b, VF(rd) + 4 * k, C), sw(b, dest + 4 * k, C)]
+                continue
+            if bc is not None: c.append(lc(Y, VF(rt) + 4 * bc))
+            for k in range(4):
+                if not rs >> 3 - k & 1: continue
+                c.append(lc(X, VF(rd) + 4 * k))
+                if bc is None and (rt != rd): c.append(lc(Y, VF(rt) + 4 * k))
+                y_ = X if bc is None and rt == rd else Y
+                if kind in ('madd', 'msub'): c += [lc(Z, 0x428 + 4 * k), fp(2, X, X, y_), fp(0 if kind == 'madd' else 1, X, Z, X)]
+                else: c.append(fp({'add': 0, 'sub': 1, 'mul': 2}[kind], X, X, y_))
+                c.append(R(57, C, X, dest + 4 * k))
         elif o == 0x12 and rs == 1: c += [lw(b, VF(rd) + 4, C), lw(e, VF(rd) + 8, C), lw(f2, VF(rd) + 12, C), lw(rt, VF(rd), C), sw(b, HI(rt), C), sw(e, Q2(rt), C), sw(f2, Q3(rt), C), sw(rt, TAG(rt), C)]
         elif o == 0x12:
             if rt == 0: c += [sw(0, VF(rd) + k, C) for k in (0, 4, 8, 12)]
@@ -234,6 +283,7 @@ def native_group(grp, cond=False):
             tmp = (a, b, e, f2); got = []
             for k, q in enumerate(MMIP[f, sa]): c1, x1 = word(n, rs if q[0] == 's' else rt, int(q[1]), tmp[k]); c += c1; got.append(x1)
             c += [sw(got[2], Q2(rd), C), sw(got[3], Q3(rd), C)] + setd(rd, got[0], got[1])
+    if fpu: c += [R(49, 29, q, -48 - 4 * k) for k, q in enumerate(FS)]
     regs = {k for i_ in c for k in (i_ >> 21 & 31, i_ >> 16 & 31, i_ >> 11 & 31)}
     keep = [r for r in free[:7] if r in regs or r == C]; st['native ops'] += len(grp)
     return [sw(r, SPILL(k), 29) for k, r in enumerate(keep)] + [lw(C, 0, 26)] + c + [lw(r, SPILL(k), 29) for k, r in enumerate(keep)]

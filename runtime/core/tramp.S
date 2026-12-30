@@ -90,6 +90,11 @@ game_call:
     .globl set_ctx
 set_ctx:
     sw $4, 0($26)
+    lui $2, 0x3f80                       /* vf0 = 0, 0, 0, 1: native code reads it from here */
+    sw $0, 0x228($4)
+    sw $0, 0x22c($4)
+    sw $0, 0x230($4)
+    sw $2, 0x234($4)
     lui $2, 0x0100                       /* like the PS2: denormals are zero, round towards zero, no exceptions */
     ori $2, $2, 1
     ctc1 $2, $31
