@@ -194,7 +194,15 @@ static u32 seed;
 static void o_seed(Frame *f, Ctx *c) { static int n; if (n++ < 24) say("random numbers start at %08x, asked by %06x\n", (unsigned)f->r[4], (unsigned)(f->r[31] - D)); if (seed) f->r[4] = seed; }
 /* 4fc0a8 = lua_setgcthreshold(state, kbytes): the scripts' update passes 0, a complete garbage collection twice a picture. Every 16th does. */
 static void o_lua_gc(Frame *f, Ctx *c) { static u32 n; if (f->r[5] == 0 && (++n & 15)) f->r[5] = (*(u32 *)(*(u32 *)(f->r[4] + 16) + 48) >> 10) + 1; }
-static const struct { u32 a; void (*o)(Frame *, Ctx *); } light[] = { {0x4fc0a8, o_lua_gc}, {0x3be228, o_seed}, {0x3be358, o_seed}, {0x3be490, o_seed}, {0x559930, o_seed}, {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
+/* 3b25a8(game, ms): one picture. The PAL game always passes 40 ms (25 pictures a second); the logic runs in steps of 20 ms whatever is
+   passed. Above 25 pictures a second the real time is passed, so that the game keeps its speed; below that it slows down as on the PS2.
+   Runs with a fixed seed keep the 40 ms: they are compared with each other. */
+static void o_time_step(Frame *f, Ctx *c) {
+    static u32 last, rest, n, sum, t0; u32 now = sceKernelGetSystemTimeLow(), d = now - last + rest; last = now; if (f->r[5] != 40 || seed) return;
+    u32 ms = d / 1000; rest = d % 1000; if (ms >= 40) { ms = 40; rest = 0; } if (ms < 10) ms = 10; f->r[5] = ms;
+    sum += ms; if (++n == 300) { say("game time %u ms in %u ms\n", (unsigned)sum, (unsigned)(now - t0) / 1000); n = sum = 0; t0 = now; }
+}
+static const struct { u32 a; void (*o)(Frame *, Ctx *); } light[] = { {0x3b25a8, o_time_step}, {0x4fc0a8, o_lua_gc}, {0x3be228, o_seed}, {0x3be358, o_seed}, {0x3be490, o_seed}, {0x559930, o_seed}, {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
 extern void hook_tramp(void), obs_tramp(void); extern int fixed_set;
 /* fast.c: rewritten hot functions; the file "slow.txt" leaves them out, for comparisons */
 extern u32 fast_tree(Frame *, Ctx *), fast_1f0478(Frame *, Ctx *), fast_1f05f0(Frame *, Ctx *), fast_1f3e10(Frame *, Ctx *), fast_1f3ed8(Frame *, Ctx *), fast_node(Frame *, Ctx *);
@@ -244,7 +252,7 @@ void hooks_install(void) {
         if (k >= nh && left[0]) { char h[12]; snprintf(h, sizeof h, "%x", (unsigned)fast[k - nh].a); if (strstr(left, h)) { say("left out: %s\n", h); continue; } }
         PATCH(k < nh ? hooks[k].a : fast[k - nh].a); (void)w0; (void)w1; AT(k < nh ? hooks[k].h : fast[k - nh].h); JUMP(hook_tramp); *p++ = 0; }
     { SceUID o = sceIoOpen("timed.txt", PSP_O_RDONLY, 0); static char t[1024]; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }
-        for (char *q = t; *q && ntm < NT;) { char *e; u32 a = strtoul(q, &e, 16); if (e == q) break; q = e; tm[ntm].a = a; u32 *w = (u32 *)(moved(a) + D); int j0 = w[0] >> 26 == 2, j1 = w[1] >> 26 == 2, k = j0 ? 2 : j1 ? 3 : 2; u32 o3[3] = {w[0], w[1], w[2]};
+        for (char *q = t; *q && ntm < NT;) { char *e; u32 a = strtoul(q, &e, 16); if (e == q) break; q = e; tm[ntm].a = a; u32 *w = (u32 *)(moved(a) + D); int j0 = w[0] >> 26 == 2, j1 = w[1] >> 26 == 2, k = j0 ? 2 : j1 ? 3 : 2; u32 o3[3] = {w[0], w[1], w[2]}; { int bad = 0; for (int i = 0; i < k; i++) { u32 o = o3[i] >> 26; if (!(i == 0 && j0) && !(i == 1 && (j0 || j1)) && ((o >= 4 && o <= 7) || (o >= 20 && o <= 23) || o == 1 || (o3[i] & 0xfc00003e) == 8 || (o == 17 && (o3[i] >> 21 & 31) == 8))) bad = 1; } if (bad) { say("%06x starts with a branch, not timed\n", (unsigned)a); continue; } }
             w[0] = 2u << 26 | ((u32)p >> 2 & 0x3ffffff); w[1] = 0; u32 back = (u32)(p + 7);
             *p++ = 0x3c190000 | back >> 16; *p++ = 0x37390000 | (back & 0xffff); AT(o_time); JUMP(obs_tramp); *p++ = 0x24180000 | ntm++; *p++ = 0; for (int i = 0; i < k; i++) *p++ = o3[i]; if (!j0 && !j1) { JUMP(w + 2); *p++ = 0; } } }
     { SceUID o = sceIoOpen("kids.txt", PSP_O_RDONLY, 0); static char t[800]; int seen = 0, lost = 0; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }

@@ -32,3 +32,8 @@
   call does it. Scene graph functions (matrix, view test, bounds, groups) in C: 10 -> 10.5 fps.
 * Skinned sets: each different point is computed once (12,086 -> 3,875 per picture in the same scene in PPSSPP).
 * `tools/run/ab.sh <addresses>` compares pictures of one build with and without functions rewritten in C.
+* After skinning unique points only: 11-12 fps in the fixed scene (9.3 at the start of the day's measurements).
+* The logic gets a fixed 40 ms per picture (`3b2490`) and works in 20 ms steps: the PAL original runs at 25 fps, and at 30 fps
+  the port ran 20 % too fast. Now the real time is passed (at most 40 ms), checked with the game's clock: 60 pictures at
+  30 fps = 2 s. Budget: 40 ms per picture for the original's frame rate, 33.3 ms with 1.67 logic steps for 30 fps. Runs with
+  `seed.txt` keep the fixed 40 ms.
