@@ -125,3 +125,6 @@
   picture weighs less, or the bus runs below 166 MHz in the normal state. To check: clock registers during a normal run after a restart.
   ARK goes back to 333 MHz only with a restart: do not measure before that.
 * 444 MHz is the default now (the user's decision): `clock_up()` in main.c asks ARK for it; other firmwares stay at 333. All measurements from here on at 444.
+* Started from 222 MHz the game sets 444 itself: 439.7 million cycles a second counted, 160 s without a fault, no gap in the sound. (ARK reports 453, one step too many.)
+* Second cut in the picture: nothing below a radius of 10 pixels instead of 4 (`tiny_px`). Heavy scene on the PSP 19-23 -> 25-26 fps, 900 -> 500-700 draws. Seen to be gone in
+  the pictures: grass and a small green object far away. Open: the second may be a mine or a crate; what matters for the game must stay visible.

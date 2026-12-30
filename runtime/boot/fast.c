@@ -98,7 +98,7 @@ void n_mul33(float *o, const float *a, const float *b) {
 }
 /* Things that would be only a few pixels large are left out (a cut, the original draws them): radius in pixels below tiny_px.
    Only the view with perspective; an empty sphere or a radius of 0 (emitters) never counts as small. tiny.txt sets another limit, 0 = off. */
-float tiny_px = 4; u32 tiny_hist[8], tiny_n;
+float tiny_px = 10; u32 tiny_hist[8], tiny_n;
 /* 433530(visitor, sphere): 0 outside the view, 1 cuts its border (+44 = 1), 2 inside (+44 = 0) */
 u32 n_visible(u32 s, const float *sp) {
     if (sp[3] < 0) { W32(s, 44) = 0; return 2; }
