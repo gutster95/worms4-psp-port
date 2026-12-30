@@ -173,6 +173,21 @@ time_exit:
     lwc1 $f1, 28($sp)
     jr $31
     addiu $sp, $sp, 48
+/* the same with six arguments: node_call6(a0, a1, a2, a3, t0, t1, fn) */
+    .globl node_call6
+node_call6:
+    addiu $sp, $sp, -32
+    sw $16, 16($sp)
+    sw $31, 20($sp)
+    move $16, $sp
+    li $2, -16
+    jalr $10
+    and $sp, $sp, $2
+    move $sp, $16
+    lw $31, 20($sp)
+    lw $16, 16($sp)
+    jr $31
+    addiu $sp, $sp, 32
 /* the same with three arguments: node_call3(a0, a1, a2, fn) */
     .globl node_call3
 node_call3:

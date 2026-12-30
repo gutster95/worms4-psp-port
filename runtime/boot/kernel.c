@@ -9,7 +9,8 @@ typedef struct { SceUID uid; u32 entry, arg, gp, prio, stack, size; int used, wa
 static Thr th[MAXT]; static struct { SceUID uid; int used, max; } se[MAXS];
 static u32 heap_end = RAM_TOP - 0x20000 + D, sifreg[64]; int trace_sys = 1; u32 sys_count[256];
 static int pprio(u32 p) { return 0x20 + (int)(p > 127 ? 127 : p) * 0x50 / 128; }
-static int self(void) { SceUID u = sceKernelGetThreadId(); for (int i = 1; i < MAXT; i++) if (th[i].used && th[i].uid == u) return i; return 0; }
+extern SceUID plan_thread;      /* fast.c: works for the main thread */
+static int self(void) { SceUID u = sceKernelGetThreadId(); if (u == plan_thread) return 1; for (int i = 1; i < MAXT; i++) if (th[i].used && th[i].uid == u) return i; return 0; }
 static int start(SceSize n, void *a) {
     Thr *t = &th[*(int *)a]; u32 io[13] = {0}; io[0] = t->arg; io[12] = t->gp; set_ctx(t->ctx); game_call(t->entry, io);
     t->used = 0; sceKernelExitDeleteThread(0); return 0;

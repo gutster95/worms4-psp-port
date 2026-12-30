@@ -183,9 +183,9 @@ void dbl_test(void) {
 static const struct { u32 a; void *to; } direct[] = { DOUBLES {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset},
     {0x47c758, sal_deliver}, {0x4bf5f0, d_open}, {0x4bf678, d_close}, {0x4beaa8, d_read}, {0x4bf6f0, d_seek}, {0x4bf7f0, d_tell} };   /* the sound library's file access */
 /* fast.c, entered like the C library; "slow.txt" can leave them out */
-extern void n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_figure(void), n_balls(void), n_view(void), n_schedule(void), n_camera(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void);
+extern void n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_figure(void), n_balls(void), n_view(void), n_schedule(void), n_plan(void), n_search(u32, u32), n_camera(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void);
 static const struct { u32 a; void *to; } quick[] = { {0x1df4f0, n_ray}, {0x473dd0, n_mapat}, {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds}, {0x1c6230, n_height}, {0x1c6800, n_parabola}, {0x3cabc0, n_shape},
-    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x3cbeb0, n_direct}, {0x3f0430, n_figure}, {0x58c3f0, n_schedule}, {0x436ba0, n_view}, {0x42e180, n_balls}, {0x2d36d8, n_camera} };   /* 0x145110 has to stay in place for n_camera */
+    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x3cbeb0, n_direct}, {0x3f0430, n_figure}, {0x58c3f0, n_schedule}, {0x436ba0, n_view}, {0x42e180, n_balls}, {0x108380, n_plan}, {0x101fe8, n_search}, {0x2d36d8, n_camera} };   /* 0x145110 has to stay in place for n_camera */
 /* Observers: run before the original function, which then continues normally (its first two instructions must not branch). */
 static void o_alloc(Frame *f, Ctx *c) {                        /* 4f4080: allocate(size, alignment, ...) */
     if (f->r[5] > 0x10000 || f->r[4] > 0x1000000) { say("strange allocation: size %x alignment %x\n", (unsigned)f->r[4], (unsigned)f->r[5]); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }
@@ -248,7 +248,7 @@ static void o_g0(Frame *f, Ctx *c) { gfx_no = ++gfx[0]; gx_begin(f, c); } static
 static void o_g3(Frame *f, Ctx *c) { kicks[gfx[3]++ & 15] = sceKernelGetSystemTimeLow(); } static void o_g4(Frame *f, Ctx *c) { gfx[4]++; } static void o_g5(Frame *f, Ctx *c) { gfx[5]++; if (0) say("object draw %u vertices of %.40s, ra %x\n", (unsigned)f->r[5], f->r[4] > BASE && !outside(f->r[4]) ? (char *)f->r[4] : "?", (unsigned)(f->r[31] - D)); }
 extern u32 tiny_hist[8], tiny_n;
 extern u32 n_queued, n_queue_slow, n_resting, n_spheres;
-void gfx_report(void) { extern u32 n_rays, n_rays_saved, n_poses, n_poses_saved, n_events, n_names; gx_report(); { extern void parts_report(void); parts_report(); } say("scheduler: %u tasks run, %u names fetched\n", (unsigned)n_events, (unsigned)n_names); say("figures: %u poses, %u not needed\n", (unsigned)n_poses, (unsigned)n_poses_saved); say("rays: %u, %u of the camera not needed\n", (unsigned)n_rays, (unsigned)n_rays_saved); say("spheres of groups %u, %u of them at rest; queue %u, %u by the original\n", (unsigned)n_spheres, (unsigned)n_resting, (unsigned)n_queued, (unsigned)n_queue_slow); say("left out as too small: %u; radius in pixels, up to 1 2 4 8 16 32 64, more:", (unsigned)tiny_n); for (int i = 0; i < 8; i++) say(" %u", (unsigned)tiny_hist[i]); say("\n"); say("graphics: begin list %u, end list %u, state %u, kick %u, texture %u, draw %u; ms between kicks:", (unsigned)gfx[0], (unsigned)gfx[1], (unsigned)gfx[2], (unsigned)gfx[3], (unsigned)gfx[4], (unsigned)gfx[5]);
+void gfx_report(void) { extern u32 n_rays, n_rays_saved, n_poses, n_poses_saved, n_events, n_names; gx_report(); { extern u32 n_plans, n_plans_cut, n_plans_drained, plan_most, n_plan_nodes, plan_us; say("computer player: %u steps of planning, %u times put off, %u ended early, longest %u us, %u nodes, together %u ms\n", (unsigned)n_plans, (unsigned)n_plans_cut, (unsigned)n_plans_drained, (unsigned)plan_most, (unsigned)n_plan_nodes, (unsigned)(plan_us / 1000)); } { extern void parts_report(void); parts_report(); } say("scheduler: %u tasks run, %u names fetched\n", (unsigned)n_events, (unsigned)n_names); say("figures: %u poses, %u not needed\n", (unsigned)n_poses, (unsigned)n_poses_saved); say("rays: %u, %u of the camera not needed\n", (unsigned)n_rays, (unsigned)n_rays_saved); say("spheres of groups %u, %u of them at rest; queue %u, %u by the original\n", (unsigned)n_spheres, (unsigned)n_resting, (unsigned)n_queued, (unsigned)n_queue_slow); say("left out as too small: %u; radius in pixels, up to 1 2 4 8 16 32 64, more:", (unsigned)tiny_n); for (int i = 0; i < 8; i++) say(" %u", (unsigned)tiny_hist[i]); say("\n"); say("graphics: begin list %u, end list %u, state %u, kick %u, texture %u, draw %u; ms between kicks:", (unsigned)gfx[0], (unsigned)gfx[1], (unsigned)gfx[2], (unsigned)gfx[3], (unsigned)gfx[4], (unsigned)gfx[5]);
     for (u32 i = gfx[3] > 15 ? gfx[3] - 15 : 1; i < gfx[3]; i++) say(" %u", (unsigned)(kicks[i & 15] - kicks[(i - 1) & 15]) / 1000); say("\n"); }
 static void o_hud(Frame *f, Ctx *c) { static int n; u32 h = f->r[19], a = *(u32 *)(h + 204); u32 *v = outside(a) ? 0 : *(u32 **)a; if (n++ < 5 || !v || !v[10]) { say("object hud %08x vtable %08x: +200 %08x +204 %08x vtable %08x entry %08x\n", (unsigned)h, (unsigned)*(u32 *)h, (unsigned)*(u32 *)(h + 200), (unsigned)a, (unsigned)v, v && (u32)v > BASE ? (unsigned)v[10] : 0); for (int i = 0; i < 64; i++) say("%s%08x", i % 8 ? " " : "\nobject ", (unsigned)((u32 *)h)[i]); say("\n"); } }
 static void o_worm(Frame *f, Ctx *c) { u8 *w = (u8 *)f->r[2]; say("object worm %u at %08x:", (unsigned)f->r[19], (unsigned)w); if (!outside((u32)w)) for (int i = 288; i < 308; i++) say(" %02x", w[i]); say("\n"); }
@@ -257,19 +257,24 @@ static void o_turn(Frame *f, Ctx *c) { u32 *t = (u32 *)f->r[19]; say("object tur
 static const struct { u32 a; void (*o)(Frame *, Ctx *); } observers[] = { {0x3d1eb0, o_g0}, {0x3d2820, gx_end}, {0x3d0d58, gx_clear} };
 /* at the start of functions, often: the light way */
 /* The file "seed.txt" fixes the start value of the random numbers: the same scene in every run, for measurements. */
-static u32 seed;
+u32 seed;
 static void o_seed(Frame *f, Ctx *c) { static int n; if (n++ < 24) say("random numbers start at %08x, asked by %06x\n", (unsigned)f->r[4], (unsigned)(f->r[31] - D)); if (seed) f->r[4] = seed; }
 /* 4fc0a8 = lua_setgcthreshold(state, kbytes): the scripts' update passes 0, a complete garbage collection twice a picture. Every 16th does. */
 static void o_lua_gc(Frame *f, Ctx *c) { static u32 n; if (f->r[5] == 0 && (++n & 15)) f->r[5] = (*(u32 *)(*(u32 *)(f->r[4] + 16) + 48) >> 10) + 1; }
 /* 3b25a8(game, ms): one picture. The PAL game always passes 40 ms (25 pictures a second); the logic runs in steps of 20 ms whatever is
    passed. Above 25 pictures a second the real time is passed, so that the game keeps its speed; below that it slows down as on the PS2.
    Runs with a fixed seed keep the 40 ms: they are compared with each other. */
+extern void o_plan_end(Frame *, Ctx *), o_reach(Frame *, Ctx *);
 static void o_time_step(Frame *f, Ctx *c) {
     static u32 last, rest, n, sum, t0; u32 now = sceKernelGetSystemTimeLow(), d = now - last + rest; last = now; if (f->r[5] != 40 || seed) return;
     u32 ms = d / 1000; rest = d % 1000; if (ms >= 40) { ms = 40; rest = 0; } if (ms < 10) ms = 10; f->r[5] = ms;
     sum += ms; if (++n == 300) { say("game time %u ms in %u ms\n", (unsigned)sum, (unsigned)(now - t0) / 1000); n = sum = 0; t0 = now; }
 }
-static const struct { u32 a; void (*o)(Frame *, Ctx *); } light[] = { {0x3b25a8, o_time_step}, {0x4fc0a8, o_lua_gc}, {0x3be228, o_seed}, {0x3be358, o_seed}, {0x3be490, o_seed}, {0x559930, o_seed}, {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
+static const struct { u32 a; void (*o)(Frame *, Ctx *); } light[] = {
+#ifdef PLANCHECK
+    {0x102f68, o_reach},
+#endif
+    {0x104908, o_plan_end}, {0x3b25a8, o_time_step}, {0x4fc0a8, o_lua_gc}, {0x3be228, o_seed}, {0x3be358, o_seed}, {0x3be490, o_seed}, {0x559930, o_seed}, {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
 extern void hook_tramp(void), obs_tramp(void); extern int fixed_set;
 /* fast.c: rewritten hot functions; the file "slow.txt" leaves them out, for comparisons */
 extern u32 fast_tree(Frame *, Ctx *), fast_1f0478(Frame *, Ctx *), fast_1f05f0(Frame *, Ctx *), fast_1f3e10(Frame *, Ctx *), fast_1f3ed8(Frame *, Ctx *), fast_node(Frame *, Ctx *);

@@ -226,6 +226,110 @@ int camera_step(void) {
     for (int i = 0; i < 2; i++) { p[at[i]] = 0x3c013d23; p[at[i] + 1] = 0x3421d70a; } return 1;
 }
 
+#define S16(a, o) (*(s16 *)((a) + (o)))
+/* 108380(): the computer player plans its move. The original does steps (104730) until they add up to a budget of 100. One step can hold a complete search for a way
+   and lasts up to 150 ms, so the steps run on a thread of their own, which takes turns with the caller: after PLAN_US it stops between two nodes of the search
+   (n_search, below) until the next picture. The two never run at the same time. Who throws the plan away (104908) lets the step end first.
+   Do not time functions that the planning calls: the watches keep one stack for both. */
+#ifdef PLANCHECK        /* a sum over everything the search finds, to compare the C version with the original (slow.txt) */
+#define PLAN_US 3000000
+void o_reach(Frame *f, Ctx *c) {
+    static u32 sum, n; u32 v[6] = {S16(f->r[5], 2), S16(f->r[5], 4), (s16)f->r[6], (s16)f->r[7], f->r[8], f->r[9]}; for (int i = 0; i < 6; i++) sum = (sum ^ v[i]) * 16777619u;
+    if (!(++n % 2000)) say("search: %u found, sum %08x\n", (unsigned)n, (unsigned)sum);
+}
+#else
+#define PLAN_US 3000
+#endif
+/* Runs with a fixed seed (tests) count nodes instead of the time: every run is the same then. */
+#define PLAN_NODES 12
+extern u32 seed; u32 n_plans, n_plans_cut, n_plans_drained, plan_most, n_plan_nodes, plan_us; static u32 plan_nodes; SceUID plan_thread = -1;
+static SceUID plan_go, plan_back; static u32 plan_gp, plan_t0; static int plan_busy, plan_on, plan_hurry;
+static int plan_main(SceSize n, void *a) {
+    static Ctx c __attribute__((aligned(16))); u32 io[13]; set_ctx(&c);
+    for (;;) { sceKernelWaitSema(plan_go, 1, 0); memset(io, 0, sizeof io); io[12] = plan_gp; game_call(hot_addr(0x104730), io); plan_busy = 0; sceKernelSignalSema(plan_back, 1); }
+    return 0;
+}
+static void plan_run(void) {        /* a new step or the rest of the last one */
+    plan_busy = plan_on = 1; sceKernelSignalSema(plan_go, 1); sceKernelWaitSema(plan_back, 1, 0); plan_on = 0;
+}
+static void plan_pause(void) {
+    if (!plan_on) return;
+    n_plan_nodes++; plan_nodes++; if (plan_hurry || (seed ? plan_nodes <= PLAN_NODES : sceKernelGetSystemTimeLow() - plan_t0 < PLAN_US)) return;
+    sceKernelSignalSema(plan_back, 1); sceKernelWaitSema(plan_go, 1, 0);
+}
+void o_plan_end(Frame *f, Ctx *c) { if (plan_on || !plan_busy) return; plan_hurry = 1; plan_run(); plan_hurry = 0; n_plans_drained++; }
+u32 n_plan(void) {
+    static u32 pic, spent; float *budget = (float *)(0x5b6104 + D); if (pic != pic_no) { pic = pic_no; spent = 0; plan_nodes = 0; }
+    if (plan_thread < 0) {
+        plan_go = sceKernelCreateSema("plan", 0, 0, 1, 0); plan_back = sceKernelCreateSema("planned", 0, 0, 1, 0);
+        plan_thread = sceKernelCreateThread("plan", plan_main, sceKernelGetThreadCurrentPriority(), 0x10000, THREAD_ATTR_USER | THREAD_ATTR_VFPU, 0); sceKernelStartThread(plan_thread, 0, 0);
+    }
+    asm volatile("move %0, $28" : "=r"(plan_gp));
+    *budget -= 100; if (*budget > 100) *budget = 200; W32(0x5b6108 + D, 0)++;
+    while (plan_busy || (W32(0x5b60fc + D, 0) != 7 && *budget < 100)) {
+        if (seed ? plan_nodes >= PLAN_NODES || spent >= 1000000 : spent >= PLAN_US) { *budget = 100; n_plans_cut++; break; }
+        if (!plan_busy) n_plans++, plan_nodes++;
+        u32 t = sceKernelGetSystemTimeLow(); plan_t0 = t - spent; plan_run(); t = sceKernelGetSystemTimeLow() - t; spent += t; plan_us += t; if (t > plan_most) plan_most = t;
+    }
+    return 0;
+}
+
+/* 101fe8(search, node): the neighbours of a node in the search for a way. The map consists of rectangles (28.. x0, y0, x1, y1; two layers: +36 blocked, +68 floor, +100 ceiling).
+   First the eight fields around the node, the diagonal ones only between two free ones, then from the lower layer the jumps: a table for each of two kinds has the
+   lowest and highest curve over every distance; the curve must stay below the ceiling on its way back to the node. */
+#define FL(a, o) (*(float *)((a) + (o)))
+extern u32 node_call6(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 fn);
+static inline int map_in(u32 r, int x, int y) { return x >= S16(r, 28) && x < S16(r, 32) && y >= S16(r, 30) && y < S16(r, 34); }
+static inline u32 map_at(u32 g, int x, int y) {      /* 117ca8 */
+    u32 r = W32(g, 32); if (map_in(r, x, y)) return r;
+    for (u32 *p = (u32 *)W32(g, 92), *e = (u32 *)W32(g, 96); p < e; p++) if (map_in(*p, x, y)) { W32(g, 32) = *p; return *p; }
+    return 0;
+}
+static inline int map_index(u32 r, int x, int y) { return ((s16)y - S16(r, 30)) * (S16(r, 32) - S16(r, 28)) + (s16)x - S16(r, 28); }
+static inline float map_height(u32 g, int x, int y, int layer, int o) { u32 r = map_at(g, x, y); return r ? ((float *)W32(r, layer * 16 + o))[map_index(r, x, y)] : FL(g, 112); }
+static u32 h_reach;
+static int step_to(u32 s, u32 node, u32 g, int x, int y, float floor, float ceiling) {
+    u32 r = map_at(g, x, y); if (!r) return 0;      /* outside of the map counts as blocked */
+    int i = map_index(r, x, y);
+    for (int k = 0; k < 2; k++) {
+        if (((u8 *)W32(r, k * 16 + 36))[i]) continue;
+        if (FL(s, 0x8038) < ((float *)W32(r, k * 16 + 100))[i] - floor || FL(s, 0x803c) < ceiling - ((float *)W32(r, k * 16 + 68))[i]) continue;
+        node_call6(s, node, (s16)x, (s16)y, k, 0, h_reach); return 1;
+    }
+    return 0;
+}
+u32 n_search(u32 s, u32 node) {
+    plan_pause(); if (!h_reach) h_reach = hot_addr(0x102f68);
+    u32 g = G32(0x805a1c); int x = S16(node, 2), y = S16(node, 4), layer = B8(node, 6); float floor = map_height(g, x, y, layer, 68), ceiling = map_height(g, x, y, layer, 100);
+    int l = step_to(s, node, g, x - 1, y, floor, ceiling), r = step_to(s, node, g, x + 1, y, floor, ceiling), d = step_to(s, node, g, x, y - 1, floor, ceiling), u = step_to(s, node, g, x, y + 1, floor, ceiling);
+    if (l && d) step_to(s, node, g, x - 1, y - 1, floor, ceiling);
+    if (r && d) step_to(s, node, g, x + 1, y - 1, floor, ceiling);
+    if (l && u) step_to(s, node, g, x - 1, y + 1, floor, ceiling);
+    if (r && u) step_to(s, node, g, x + 1, y + 1, floor, ceiling);
+    if (layer) return 0;
+    for (int kind = 0; kind < 2; kind++) {
+        if (!B8(s, 0x8044 + kind)) continue;
+        int n = W32(g, 56 + kind * 4); u32 curves = W32(g, 64 + kind * 4);
+        for (int dx = 1 - n; dx < n; dx++) for (int dy = 1 - n; dy < n; dy++) {
+            int X = x + dx, Y = y + dy, ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy; u32 m = map_at(g, X, Y), e = curves + (ay * n + ax) * 12; if (!m || !B8(e, 0)) continue;
+            int i = map_index(m, X, Y); float high = FL(e, 4), low = FL(e, 8);
+            for (int k = 0; k < 2; k++) {
+                if (((u8 *)W32(m, k * 16 + 36))[i]) continue;
+                float a = ((float *)W32(m, k * 16 + 68))[i] - ceiling, b = ((float *)W32(m, k * 16 + 100))[i] - floor;
+                if (!(b < high && low < b && a < high && low < a)) continue;
+                int sx = dx >= 1 ? -1 : 1, sy = dy >= 1 ? -1 : 1, cx = X, cy = Y, hit = 0; float slope = dy ? (float)ax / (float)ay : 0, w = low < high ? (high - (b + a) * 0.5f) / (high - low) : 0;
+                while (k || cx != x || cy != y) {
+                    int px = cx < x ? x - cx : cx - x, py = cy < y ? y - cy : cy - y;
+                    if (cx != X || cy != Y) { u32 q = curves + (py * n + px) * 12; if (FL(q, 8) * w + (1.0f - w) * FL(q, 4) <= map_height(g, cx, cy, 0, 100) - floor) { hit = 1; break; } }
+                    if (dy && py && !(slope < (float)px / (float)py)) cy += sy; else if (dx) cx += sx; else break;
+                }
+                if (!hit) node_call6(s, node, (s16)X, (s16)Y, k, 3 + kind, h_reach);
+            }
+        }
+    }
+    return 0;
+}
+
 /* The visitor's own sphere (+44) and the box around it (+60): 42e350 returns the sphere, 42e358 sets both */
 extern u32 node_call3(u32 a, u32 b, u32 c, u32 fn), hot_addr(u32 a);
 static u32 h_get, h_put, h_angles, h_queue, h_record;
