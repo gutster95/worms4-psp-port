@@ -8,7 +8,7 @@ with contextlib.redirect_stdout(io.StringIO()):
     g = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'translate.py'))
 W, O, img, F, DELTA, out = g['W'], g['O'], g['img'], g['F'], g['DELTA'], g['out']
 N = len(W); raw = open(sys.argv[1], 'rb').read()[0x1000:]
-ptrs = {p for p in struct.unpack_from('<%dI' % ((len(raw) - 0x4b5000) // 4), raw, 0x4b5000) if B <= p < B + TEXT and p & 3 == 0}
+ptrs = {p for at in g['good'] for p in struct.unpack_from('<I', raw, at - B) if B <= p < B + TEXT and p & 3 == 0}      # only words known to be addresses: 0x240000 is also a number
 ptrs |= set(g['extra'])
 x = Width(W, F, ptrs).run()
 OOL = 0x2000000; code = []                      # original-space address of the stub area; word 0 = helper address
@@ -292,7 +292,7 @@ for i, w in enumerate(W):
     elif br[i] in ('j', 'jal'): tg.add((w & 0x3ffffff) << 2)
 target = lambda i: B + i * 4 in tg
 final = native; done = bytearray(N); hard = []
-done_sites = []; sites = {}
+done_sites = []; sites = {}; more_sites = {}
 def put(i, c, nop=True):
     a = OOL + len(code) * 4; code.extend(c); sites[i] = sites[i + 1] = (len(code) - len(c), len(code)); final[i] = J(a); done[i] = 1
     if nop: final[i + 1] = 0; done[i + 1] = 1
@@ -308,7 +308,7 @@ def fix_entry(i, e):
     if any(br[n] == 'bal' for n in src): return False
     rest = bstub(e) if br[e] else ops([e]) + [J(B + e * 4 + 4), 0]
     if rest is None: return False
-    a = OOL + len(code) * 4; code.extend(rest)
+    a = OOL + len(code) * 4; code.extend(rest); more_sites.setdefault(e, []).append((len(code) - len(rest), len(code)))
     for n in src: redirect[n] = a
     put(i, ops([i]) + [J(a), 0]); return True
 set_F = set(F)
@@ -359,9 +359,11 @@ for n, a in sorted(redirect.items()):          # second pass over the branches t
     done[n] = done[n + 1] = 1
 print('branches redirected', len(redirect), 'already in stubs', len(done_sites))
 for n, T, a in done_sites:                     # stubs containing branch n: found through the site map
-    lo, hi_ = sites[n]; k = [q for q in range(lo, hi_) if code[q] == J(T)]
-    if k: code[k[-1]] = J(a)
-    else: hard.append((n, 'redirect in stub'))
+    found = 0                                  # every copy of the branch, also the ones entered from elsewhere
+    for lo, hi_ in ([sites[n]] if n in sites else []) + more_sites.get(n, []):
+        k = [q for q in range(lo, hi_) if code[q] == J(T)]
+        if k: code[k[-1]] = J(a); found = 1
+    if not found: hard.append((n, 'redirect in stub'))
 print(dict(st)); print('stub area %.2f MB, ends at %x (PSP %x)' % (len(code) * 4 / 1048576, OOL + len(code) * 4, OOL + len(code) * 4 + DELTA))
 print('slow', len(slow), Counter(slow.values()).most_common()); print('unsolved', len(hard), Counter(k for _, k in hard).most_common())
 print([(hex(B + n * 4), k) for n, k in hard[:30]])

@@ -23,7 +23,7 @@ static struct { u32 cpu, ge, draws, verts, busy; } hist[64]; static u32 n_full; 
 static void ge_done(int id) { ge_us = sceKernelGetSystemTimeLow() - ge_start; if (ge_us > ge_max) ge_max = ge_us; }
 
 /* ---------- memory behind the game's own ---------- */
-#define ARENA (10 * 1024 * 1024)
+#define ARENA (16 * 1024 * 1024)
 typedef struct Blk { u32 size, used; struct Blk *next; u32 pad[13]; } Blk;       /* 64 bytes: blocks never share a cache line */
 static Blk *arena;
 static void *gx_alloc(u32 n) {
@@ -36,7 +36,7 @@ static void *gx_alloc(u32 n) {
 static void gx_free(void *p) { if (p) ((Blk *)p - 1)->used = 0; }
 
 /* ---------- textures ---------- */
-typedef struct { u32 data, clut, t0, up; u32 sig, csig; void *pix, *own; u32 *pal; u16 tw, th, tbw; u8 fmt; u32 used; } Tex;
+typedef struct { u32 data, clut, t0, up; u32 sig, csig; void *pix, *own, *fast; u8 levels, tried; u16 seen; u32 *pal; u16 tw, th, tbw; u8 fmt; u32 used; } Tex;
 #define NTEX 512
 static Tex tex[NTEX];
 static u32 sample(const void *p, u32 n) { const u32 *q = (const u32 *)((u32)p & ~3u); u32 k = n / 4, s = 0x9e3779b9; if (!k) return 0; for (u32 i = 0; i < 16; i++) s = (s ^ q[k * i / 16 + (i == 15 ? 0 : 0)]) * 0x01000193; return s ^ q[k - 1]; }
@@ -46,7 +46,9 @@ static void unswizzle8(u8 *out, const u8 *in, int w, int h) {  /* PSMT8 uploaded
         out[y * w + x] = in[block + py * w * 2 + ((x + sel) & 7) * 4 + ((y >> 1) & 1) + ((x >> 2) & 2)]; }
 }
 static u32 dbl(u32 c) { u32 a = c >> 24; a = a >= 128 ? 255 : a * 2; return (c & 0xffffff) | a << 24; }
+static void fast_free(Tex *t);
 static void convert(Tex *t) {
+    fast_free(t);
     int w = 1 << (t->t0 >> 26 & 15), h = 1 << ((t->t0 >> 30) | 0), psm = t->t0 >> 20 & 63; h = t->th; t->tw = w; u8 *p = (u8 *)t->data; n_tex++;
     int bits = psm == 0x13 ? 8 : psm == 0x14 ? 4 : psm == 2 ? 16 : psm == 1 ? 24 : 32; t->fmt = psm == 0x13 ? GU_PSM_T8 : psm == 0x14 ? GU_PSM_T4 : psm == 2 ? GU_PSM_5551 : GU_PSM_8888;
     int row = bits == 24 ? w * 4 : w * bits / 8, need = row < 16 ? 16 : row; t->tbw = need * 8 / (bits == 24 ? 32 : bits);
@@ -61,22 +63,53 @@ static void convert(Tex *t) {
     t->sig = sample(p, w * h * bits / 8);
 }
 static void palette(Tex *t) {
+    fast_free(t);
     int n = (t->t0 >> 20 & 63) == 0x14 ? 16 : 256; u32 *s = (u32 *)t->clut; if (!t->pal) t->pal = gx_alloc(n * 4); if (!t->pal) return;
     for (int i = 0; i < n; i++) t->pal[i] = dbl(s[n == 16 ? i : (i & ~0x18) | (i & 8) << 1 | (i & 16) >> 1]);
     t->csig = sample(s, n * 4);
 }
+static int tex_fast = 1; static u32 fast_budget; static void fast_make(Tex *t);
 static Tex *texture(const u32 *s) {
     u32 data = s[16], clut = s[17], t0 = s[14], t1 = s[15]; if (data < BASE || data >= RAM_TOP + D) return 0;
     int psm = t0 >> 20 & 63, w = 1 << (t0 >> 26 & 15), h = 1 << ((t0 >> 30) | (t1 & 3) << 2); if (psm != 0x13 && psm != 0x14 && psm > 2) { static int k; if (k++ < 5) say("texture format %x unknown\n", psm); return 0; }
     u32 i = (data >> 4 ^ clut >> 9 ^ data >> 13) % NTEX, old = 0xffffffff, oi = i; Tex *t = 0;
     for (int k = 0; k < 8; k++) { Tex *q = &tex[(i + k) % NTEX]; if (q->data == data && q->clut == clut && q->t0 == (t0 & 0xfff00000) && q->th == h) { t = q; break; } if (q->used < old) { old = q->used; oi = (i + k) % NTEX; } }
     int bytes = w * h * (psm == 0x13 ? 2 : psm == 0x14 ? 1 : psm == 2 ? 4 : psm == 1 ? 6 : 8) / 2;
-    if (!t) { t = &tex[oi]; void *own = t->own; if (t->pal) gx_free(t->pal); memset(t, 0, sizeof *t); t->own = own; t->data = data; t->clut = clut; t->t0 = t0 & 0xfff00000; t->th = h; t->up = s[19] >> 24;
+    if (!t) { t = &tex[oi]; void *own = t->own; if (t->pal) gx_free(t->pal); fast_free(t); memset(t, 0, sizeof *t); t->own = own; t->data = data; t->clut = clut; t->t0 = t0 & 0xfff00000; t->th = h; t->up = s[19] >> 24;
         /* another entry may have converted the same pixels already */
         t->sig = 0; for (int k = 0; k < NTEX; k++) if (&tex[k] != t && tex[k].data == data && tex[k].sig && tex[k].th == h && tex[k].sig == sample((void *)data, bytes) && !tex[k].own) { t->pix = tex[k].pix; t->sig = tex[k].sig; t->tw = tex[k].tw; t->tbw = tex[k].tbw; t->fmt = tex[k].fmt; break; }
         if (!t->sig) convert(t); if (psm >= 0x13 && clut >= BASE) palette(t);
     } else if (frame_no != t->used) { if (t->sig != sample((void *)data, bytes)) convert(t); if (t->pal && t->csig != sample((void *)clut, psm == 0x14 ? 64 : 1024)) palette(t); }
+    if (t->used != frame_no && t->seen < 1000) t->seen++;
+    if (tex_fast && !t->fast && !t->tried && t->seen > 1 && fast_budget < 3) fast_make(t);       /* at most three a picture */
     t->used = frame_no; return t;
+}
+
+/* A copy in the GE's fast order (swizzled: blocks of 16 bytes x 8 lines) with up to three halved levels. A large texture drawn small
+   otherwise misses the GE's texture cache on nearly every pixel: 80 to 100 ms a picture on the real PSP. Made when a texture is used
+   in a second picture; palette textures halve by taking the entry nearest to the average colour of four. */
+static void swizzle(u8 *out, const u8 *in, u32 row, u32 h) {
+    for (u32 y = 0; y < h; y += 8, in += row * 8) for (u32 x = 0; x < row; x += 16) { const u32 *q = (const u32 *)(in + x); for (int l = 0; l < 8; l++, q += row / 4, out += 16) { ((u32 *)out)[0] = q[0]; ((u32 *)out)[1] = q[1]; ((u32 *)out)[2] = q[2]; ((u32 *)out)[3] = q[3]; } }
+}
+static u32 tex_fast_bytes, n_fast;
+#define TEX_FAST_MAX (5 * 1024 * 1024)
+static int nearest(const u32 *pal, int n, int r, int g, int b, int a) { int best = 0, d = 1 << 30; for (int i = 0; i < n; i++) { u32 c = pal[i]; int x = (int)(c & 255) - r, y = (int)(c >> 8 & 255) - g, z = (int)(c >> 16 & 255) - b, w = (int)(c >> 24) - a, e = x * x + y * y + z * z + w * w; if (e < d) { d = e; best = i; if (!e) break; } } return best; }
+static void fast_free(Tex *t) { if (t->fast) { tex_fast_bytes -= ((Blk *)t->fast - 1)->size; gx_free(t->fast); t->fast = 0; } t->tried = 0; t->seen = 0; }
+static void fast_make(Tex *t) {
+    int bits = t->fmt == GU_PSM_T4 ? 4 : t->fmt == GU_PSM_T8 ? 8 : t->fmt == GU_PSM_5551 ? 16 : 32, w = t->tw, h = t->th; u32 row = t->tbw * bits / 8, total = 0; t->tried = 1;
+    if (h < 8 || (row & 15)) return; int lv = 0; for (int i = 0; i < 4; i++) { int lw = w >> i, lh = h >> i; if (i && (bits == 16 || lw * bits / 8 < 16 || lh < 8)) break; total += (i ? lw * bits / 8 : row) * lh; lv++; }
+    if (tex_fast_bytes + total > TEX_FAST_MAX) return; u8 *o = gx_alloc(total), *tmp = gx_alloc(row * h); if (!o || !tmp) { gx_free(o); gx_free(tmp); return; }
+    tex_fast_bytes += ((Blk *)o - 1)->size; n_fast++; memcpy(tmp, t->pix, row * h); swizzle(o, tmp, row, h); u32 at = row * h; const u32 *pal = t->pal; int n = bits == 4 ? 16 : 256; if (bits <= 8 && !pal) lv = 1;
+    static u16 memo[4096]; memset(memo, 0xff, sizeof memo);                         /* colour (4 bits a channel) -> palette entry */
+    for (int i = 1; i < lv; i++) { int W0 = w >> (i - 1), W1 = w >> i, H1 = h >> i; u32 r0 = i == 1 ? row : W0 * bits / 8, r1 = W1 * bits / 8;
+        for (int y = 0; y < H1; y++) { u8 *a = tmp + 2 * y * r0, *b = a + r0, *d = tmp + y * r1; for (int x = 0; x < W1; x++) {
+            if (bits == 32) { u32 *p = (u32 *)a + 2 * x, *q = (u32 *)b + 2 * x; u32 lo = (p[0] & 0xff00ff) + (p[1] & 0xff00ff) + (q[0] & 0xff00ff) + (q[1] & 0xff00ff), hi = (p[0] >> 8 & 0xff00ff) + (p[1] >> 8 & 0xff00ff) + (q[0] >> 8 & 0xff00ff) + (q[1] >> 8 & 0xff00ff); ((u32 *)d)[x] = (lo >> 2 & 0xff00ff) | (hi >> 2 & 0xff00ff) << 8; continue; }
+            int i0, i1, i2, i3; if (bits == 8) { i0 = a[2 * x]; i1 = a[2 * x + 1]; i2 = b[2 * x]; i3 = b[2 * x + 1]; } else { i0 = a[x] & 15; i1 = a[x] >> 4; i2 = b[x] & 15; i3 = b[x] >> 4; }
+            int e = i0; if (i0 != i1 || i0 != i2 || i0 != i3) { u32 c0 = pal[i0], c1 = pal[i1], c2 = pal[i2], c3 = pal[i3], lo = (c0 & 0xff00ff) + (c1 & 0xff00ff) + (c2 & 0xff00ff) + (c3 & 0xff00ff), hi = (c0 >> 8 & 0xff00ff) + (c1 >> 8 & 0xff00ff) + (c2 >> 8 & 0xff00ff) + (c3 >> 8 & 0xff00ff);
+                int R = lo >> 2 & 255, B = lo >> 18 & 255, G = hi >> 2 & 255, A = hi >> 18 & 255; u32 k = (R >> 5) << 9 | (G >> 4) << 5 | (B >> 5) << 2 | A >> 6; if (memo[k] == 0xffff) memo[k] = nearest(pal, n, R, G, B, A); e = memo[k]; }
+            if (bits == 8) d[x] = e; else d[x / 2] = x & 1 ? (d[x / 2] & 15) | e << 4 : e; } }
+        swizzle(o + at, tmp, r1, H1); at += r1 * H1; }
+    gx_free(tmp); t->fast = o; t->levels = lv; fast_budget++;
 }
 
 /* ---------- states ---------- */
@@ -98,8 +131,10 @@ static int bind(const u32 *s) {
     sceGuDepthMask(s[11] & 1 ? GU_TRUE : GU_FALSE); blend(s[4], s[5]);
     Tex *t = texture(s); if (!t) { sceGuDisable(GU_TEXTURE_2D); return 0; }
     sceGuEnable(GU_TEXTURE_2D); if (t->pal) { sceGuClutMode(GU_PSM_8888, 0, 0xff, 0); sceGuClutLoad((s[14] >> 20 & 63) == 0x14 ? 2 : 32, t->pal); }
-    sceGuTexMode(t->fmt, 0, 0, GU_FALSE); sceGuTexImage(0, t->tw, t->th, t->tbw, t->pix); sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
-    sceGuTexFilter((s[12] >> 6 & 7) ? GU_LINEAR : GU_NEAREST, s[12] >> 5 & 1 ? GU_LINEAR : GU_NEAREST); sceGuTexWrap(s[0] & 3 ? GU_CLAMP : GU_REPEAT, s[0] >> 2 & 3 ? GU_CLAMP : GU_REPEAT); return 1;
+    if (t->fast) { int bits = t->fmt == GU_PSM_T4 ? 4 : t->fmt == GU_PSM_T8 ? 8 : t->fmt == GU_PSM_5551 ? 16 : 32; u8 *p = t->fast; sceGuTexMode(t->fmt, t->levels - 1, 0, GU_TRUE); sceGuTexImage(0, t->tw, t->th, t->tbw, p); p += t->tbw * bits / 8 * t->th;
+        for (int i = 1; i < t->levels; i++) { int w = t->tw >> i, h = t->th >> i; sceGuTexImage(i, w, h, w, p); p += w * bits / 8 * h; } sceGuTexLevelMode(GU_TEXTURE_AUTO, 0); }
+    else { sceGuTexMode(t->fmt, 0, 0, GU_FALSE); sceGuTexImage(0, t->tw, t->th, t->tbw, t->pix); } sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexFilter(t->fast && t->levels > 1 ? GU_LINEAR_MIPMAP_NEAREST : (s[12] >> 6 & 7) ? GU_LINEAR : GU_NEAREST, s[12] >> 5 & 1 ? GU_LINEAR : GU_NEAREST); sceGuTexWrap(s[0] & 3 ? GU_CLAMP : GU_REPEAT, s[0] >> 2 & 3 ? GU_CLAMP : GU_REPEAT); return 1;
 }
 static void lights(int on) {
     if (!on) { sceGuDisable(GU_LIGHTING); return; }
@@ -224,7 +259,7 @@ void gx_begin(Frame *f, Ctx *c) {
     if (!started) { started = 1; for (int i = 0; i < 2; i++) { lists[i] = gx_alloc(LIST_BYTES); pools[i] = gx_alloc(POOL_BYTES); if (!lists[i] || !pools[i]) { say("no memory for the lists\n"); finish(); } } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
         sceGuInit(); sceGuSetCallback(GU_CALLBACK_FINISH, ge_done); sceGuStart(GU_DIRECT, lists[0]); sceGuDispBuffer(W, H, 0, 512); sceGuFinish(); sceGuSync(0, 0); sceGuDisplay(GU_TRUE); }
     { u32 g = G32(0x5b6e0c); if (g >= BASE && g < RAM_TOP + D) *(u8 *)(g + 119) |= 1; }      /* the game's own option "no sound"; many places read the bit directly */
-    prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0;
+    fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0;
     if (cache_full) { sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); memset(kept, 0, NKEPT * sizeof *kept); cache_n = 0; cache_full = 0; n_flush++; }
     sceGuStart(GU_SEND, lists[frame_no & 1]); sceGuDrawBuffer(GU_PSM_5650, (void *)(frame_no % 3 * FB_SIZE), 512); sceGuDepthBuffer((void *)(3 * FB_SIZE), 512);
     sceGuOffset(2048 - W / 2, 2048 - H / 2); sceGuViewport(2048, 2048, W, H); sceGuDepthRange(65535, 0); sceGuScissor(0, 0, W, H); sceGuEnable(GU_SCISSOR_TEST); sceGuEnable(GU_CLIP_PLANES); sceGuEnable(GU_BLEND); sceGuEnable(GU_DITHER); { static const ScePspIMatrix4 dm = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}}; sceGuSetDither(&dm); } sceGuShadeModel(GU_SMOOTH);
@@ -239,7 +274,7 @@ static void fps_count(void) {
     if (fps_on < 0) { SceUID o = sceIoOpen("nofps.txt", PSP_O_RDONLY, 0); fps_on = o < 0; if (o >= 0) sceIoClose(o); fps_t0 = fps_last = now; }
     if (!n_draw) return;
     st_draw += n_draw; st_vert += n_vert; st_ge += ge_us; d = now - fps_last; fps_last = now; fps_n++; if (d > fps_worst) fps_worst = d;
-    if (now - fps_t0 >= 1000000) { fps_show = (fps_n * 1000000ull + (now - fps_t0) / 2) / (now - fps_t0); say("fps %u, longest %u ms, per picture: GE %u us, waited for it %u us, draws %u, vertices %u, converted %u, skinned %u\n", (unsigned)fps_show, (unsigned)(fps_worst + 500) / 1000, (unsigned)(st_ge / fps_n), (unsigned)(st_wait / fps_n), (unsigned)(st_draw / fps_n), (unsigned)(st_vert / fps_n), (unsigned)(st_new / fps_n), (unsigned)(st_skin / fps_n)); st_ge = st_wait = st_draw = st_vert = st_new = st_skin = 0; fps_t0 = now; fps_n = fps_worst = 0; }
+    if (now - fps_t0 >= 1000000) { fps_show = (fps_n * 1000000ull + (now - fps_t0) / 2) / (now - fps_t0); say("fps %u, longest %u ms, per picture: GE %u us, waited for it %u us, draws %u, vertices %u, converted %u, skinned %u\n", (unsigned)fps_show, (unsigned)(fps_worst + 500) / 1000, (unsigned)(st_ge / fps_n), (unsigned)(st_wait / fps_n), (unsigned)(st_draw / fps_n), (unsigned)(st_vert / fps_n), (unsigned)(st_new / fps_n), (unsigned)(st_skin / fps_n)); { extern void kernel_stacks(void); static int k; if (k++ % 4 == 0) kernel_stacks(); } st_ge = st_wait = st_draw = st_vert = st_new = st_skin = 0; fps_t0 = now; fps_n = fps_worst = 0; }
 }
 static void fps_draw(u32 offset) {
     static const u16 font[10] = {075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717};
@@ -249,6 +284,8 @@ static void fps_draw(u32 offset) {
     for (int d = 1; d >= 0; d--, v /= 10) { if (!d && !v) break; for (int i = 0; i < 60; i++) { int c = i % 6, r = i / 6; if (font[v % 10] >> (14 - (r / 2 * 3 + c / 2)) & 1) fb[(y0 + r) * 512 + x0 + d * 8 + c] = 0xffff; } }
 }
 void gx_end(Frame *f, Ctx *c) {
+    extern volatile int wd_stop; extern void report_hang(void);
+    if (wd_stop == 1) { wd_stop = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending between two pictures\n"); report_hang(); sceDisplayWaitVblankStart(); finish(); }
     if (!in_frame) return; in_frame = 0; fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; fps_draw((frame_no - 1) % 3 * FB_SIZE); sceDisplaySetFrameBuf((void *)(0x04000000 + (frame_no - 1) % 3 * FB_SIZE), 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); }
     { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 300 == 0 && full >= 600 && full <= 3900) { last = full; sceDisplayWaitVblankStart(); shot(full / 300 - 1); } }
@@ -258,6 +295,6 @@ u32 gx_pictures(void) { return n_full; }
 void gx_report(void) {
     prof_end();
     say("pictures %u, textures converted %u, dropped draws %u, longest GE time %u us, free heap %u\n", (unsigned)frame_no, (unsigned)n_tex, (unsigned)n_drop, (unsigned)ge_max, (unsigned)sceKernelTotalFreeMemSize());
-    say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n);
+    say("fast textures: %u made, %u bytes\n", (unsigned)n_fast, (unsigned)tex_fast_bytes); say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n);
     for (u32 i = frame_no > 20 ? frame_no - 20 : 0; i + 1 < frame_no; i++) say("  picture %u: %u us since the last one, busy %u us, GE %u us, %u draws, %u vertices\n", (unsigned)i, (unsigned)hist[i & 63].cpu, (unsigned)hist[i & 63].busy, (unsigned)hist[i & 63].ge, (unsigned)hist[i & 63].draws, (unsigned)hist[i & 63].verts);
 }

@@ -9,3 +9,5 @@ PSP_EBOOT_TITLE = W4 boot
 PSP_LARGE_MEMORY = 1
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
+
+$(OBJS): boot.h ../core/emu.h ../core/watchdog.h

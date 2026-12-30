@@ -2,6 +2,7 @@
 #include "boot.h"
 #include <malloc.h>
 #include <string.h>
+#include <stdio.h>
 #define MAXT 64
 #define MAXS 512
 typedef struct { SceUID uid; u32 entry, arg, gp, prio, stack, size; int used, wake; Ctx *ctx; } Thr;
@@ -64,3 +65,5 @@ u32 kernel_call(Frame *f, Ctx *c, u32 pc) {
     }
     set_v0(f, c, r); return r;
 }
+/* smallest free stack of every game thread so far, one line; a full stack freezes the real PSP */
+void kernel_stacks(void) { static int low[MAXT]; char b[300]; int n = 0; for (int i = 1; i < MAXT && n < 270; i++) if (th[i].used) { int v = sceKernelGetThreadStackFreeSize(th[i].uid); if (!low[i] || v < low[i]) low[i] = v; n += snprintf(b + n, sizeof b - n, " %d:%d", i, low[i]); } say("stack free%s\n", b); }
