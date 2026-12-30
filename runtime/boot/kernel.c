@@ -6,7 +6,16 @@
 #define MAXT 64
 #define MAXS 512
 typedef struct { SceUID uid; u32 entry, arg, gp, prio, stack, size; int used, wake; Ctx *ctx; } Thr;
-static Thr th[MAXT]; static struct { SceUID uid; int used, max; } se[MAXS];
+static Thr th[MAXT]; static struct { SceUID uid; int used, max; volatile int count; } se[MAXS];
+/* PS2 semaphores without the PSP's kernel as long as nobody has to wait: malloc and free take one each, up to 2400 times in a picture with an explosion.
+   count: free ones, or below zero the number of waiting threads; the kernel's semaphore only wakes those. Hooked at 53a6c0.. (hooks.c), also used by the calls below. */
+static inline int take(volatile int *p, int d, int lo, int hi) {      /* adds d and returns the value before; leaves it alone if that is outside of lo..hi */
+    int v, t; asm volatile(".set push\n.set noreorder\n1: ll %0, %2\n slt %1, %0, %4\n bnez %1, 2f\n slt %1, %5, %0\n bnez %1, 2f\n addu %1, %0, %3\n sc %1, %2\n beqz %1, 1b\n nop\n2:\n.set pop" : "=&r"(v), "=&r"(t), "+m"(*p) : "r"(d), "r"(lo), "r"(hi) : "memory");
+    return v;
+}
+u32 n_sema_signal(u32 k) { if (k < MAXS && se[k].used && take(&se[k].count, 1, -0x7fffffff, se[k].max - 1) < 0) sceKernelSignalSema(se[k].uid, 1); return k; }
+u32 n_sema_wait(u32 k) { if (k >= MAXS || !se[k].used) return -1; return take(&se[k].count, -1, -0x7ffffffe, 0x7fffffff) > 0 || sceKernelWaitSema(se[k].uid, 1, 0) >= 0 ? k : (u32)-1; }
+u32 n_sema_poll(u32 k) { return k < MAXS && se[k].used && take(&se[k].count, -1, 1, 0x7fffffff) > 0 ? k : (u32)-1; }
 static u32 heap_end = RAM_TOP - 0x20000 + D, sifreg[64]; int trace_sys = 1; u32 sys_count[256];
 static int pprio(u32 p) { return 0x20 + (int)(p > 127 ? 127 : p) * 0x50 / 128; }
 extern SceUID plan_thread;      /* fast.c: works for the main thread */
@@ -47,12 +56,12 @@ u32 kernel_call(Frame *f, Ctx *c, u32 pc) {
     case 53: case 54: r = 0; break;
     case 55: case 56: sceKernelSuspendThread(th[a0 & 63].uid); r = a0; break; case 57: case 58: sceKernelResumeThread(th[a0 & 63].uid); r = a0; break;
     case 64: for (k = 1; k < MAXS && se[k].used; k++); if (k == MAXS) { r = -1; break; }        /* SemaParam: count, max, init, wait, attr, option */
-        se[k].uid = sceKernelCreateSema("ps2", 0, p[2], p[1] > 0 && (int)p[1] < 0x7fff ? p[1] : 0x7fff, 0); se[k].used = 1; se[k].max = p[1]; r = se[k].uid < 0 ? -1 : k; break;
+        se[k].uid = sceKernelCreateSema("ps2", 0, 0, 0x7fff, 0); se[k].count = p[2]; se[k].max = p[1] > 0 && (int)p[1] < 0x7fff ? p[1] : 0x7fff; se[k].used = 1; r = se[k].uid < 0 ? -1 : k; break;
     case 65: if (a0 < MAXS && se[a0].used) { sceKernelDeleteSema(se[a0].uid); se[a0].used = 0; } r = a0; break;
-    case 66: case 67: sceKernelSignalSema(a0 < MAXS ? se[a0].uid : 0, 1); r = a0; break;
-    case 68: k = sceKernelWaitSema(a0 < MAXS ? se[a0].uid : 0, 1, 0); r = k < 0 ? -1 : a0; break;
-    case 69: case 70: k = sceKernelPollSema(a0 < MAXS ? se[a0].uid : 0, 1); r = k < 0 ? -1 : a0; break;
-    case 71: case 72: { SceKernelSemaInfo i = {.size = sizeof i}; if (a0 < MAXS && sceKernelReferSemaStatus(se[a0].uid, &i) >= 0) { ((u32 *)a1)[0] = i.currentCount; ((u32 *)a1)[1] = i.maxCount; ((u32 *)a1)[2] = i.initCount; ((u32 *)a1)[3] = i.numWaitThreads; r = a0; } else r = -1; } break;
+    case 66: case 67: r = n_sema_signal(a0); break;
+    case 68: r = n_sema_wait(a0); break;
+    case 69: case 70: r = n_sema_poll(a0); break;
+    case 71: case 72: { if (a0 < MAXS && se[a0].used) { int v = se[a0].count; ((u32 *)a1)[0] = v > 0 ? v : 0; ((u32 *)a1)[1] = se[a0].max; ((u32 *)a1)[2] = 0; ((u32 *)a1)[3] = v < 0 ? -v : 0; r = a0; } else r = -1; } break;
     case 100: case 104: sceKernelDcacheWritebackInvalidateAll(); break;
     case 121: sifreg[a0 & 63] = a1; break;
     case 122: r = (a0 & 0x80000000) ? sifreg[a0 & 63] : a0 == 4 ? 0x60000 : sifreg[a0 & 63]; break;

@@ -173,6 +173,43 @@ time_exit:
     lwc1 $f1, 28($sp)
     jr $31
     addiu $sp, $sp, 48
+/* malloc's search (4f4bf0) through a free list for the smallest gap that is large enough, jumped to from 4f4cf8: a3 class, t0 its list, s1 size, result a0, goes on at 4f4d68.
+   The original always reads the whole list, a cache miss per gap. This one stops at an exact fit and looks at 24 more gaps at most once it has one that fits. */
+    .globl best_fit
+best_fit:
+    lui $6, 0x7ff
+    ori $6, $6, 0xfffc
+    li $11, 24
+    lui $24, %hi(best_fit_back)
+1:  lw $5, 0($8)
+2:  lw $2, 0($5)
+    beqz $2, 5f
+    and $2, $2, $6
+    subu $3, $2, $17
+    bltz $3, 3f
+    slt $2, $3, $9
+    beqz $2, 3f
+    nop
+    move $9, $3
+    beqz $3, 6f
+    move $4, $5
+3:  beqz $4, 2b
+    lw $5, 4($5)
+    addiu $11, $11, -1
+    bgtz $11, 2b
+    nop
+5:  bnez $4, 6f
+    addiu $7, $7, 1
+    slti $2, $7, 32
+    bnez $2, 1b
+    addiu $8, $8, 12
+6:  lw $24, %lo(best_fit_back)($24)
+    jr $24
+    nop
+    .data
+    .globl best_fit_back
+best_fit_back: .word 0
+    .text
 /* the same with six arguments: node_call6(a0, a1, a2, a3, t0, t1, fn) */
     .globl node_call6
 node_call6:

@@ -183,9 +183,9 @@ void dbl_test(void) {
 static const struct { u32 a; void *to; } direct[] = { DOUBLES {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset},
     {0x47c758, sal_deliver}, {0x4bf5f0, d_open}, {0x4bf678, d_close}, {0x4beaa8, d_read}, {0x4bf6f0, d_seek}, {0x4bf7f0, d_tell} };   /* the sound library's file access */
 /* fast.c, entered like the C library; "slow.txt" can leave them out */
-extern void n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_figure(void), n_balls(void), n_view(void), n_schedule(void), n_plan(void), n_search(u32, u32), n_camera(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void);
+extern void n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_figure(void), n_balls(void), n_view(void), n_schedule(void), n_plan(void), n_search(u32, u32), n_sema_signal(u32), n_sema_wait(u32), n_sema_poll(u32), n_camera(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void);
 static const struct { u32 a; void *to; } quick[] = { {0x1df4f0, n_ray}, {0x473dd0, n_mapat}, {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds}, {0x1c6230, n_height}, {0x1c6800, n_parabola}, {0x3cabc0, n_shape},
-    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x3cbeb0, n_direct}, {0x3f0430, n_figure}, {0x58c3f0, n_schedule}, {0x436ba0, n_view}, {0x42e180, n_balls}, {0x108380, n_plan}, {0x101fe8, n_search}, {0x2d36d8, n_camera} };   /* 0x145110 has to stay in place for n_camera */
+    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x3cbeb0, n_direct}, {0x3f0430, n_figure}, {0x58c3f0, n_schedule}, {0x436ba0, n_view}, {0x42e180, n_balls}, {0x53a6c0, n_sema_signal}, {0x53a6d0, n_sema_signal}, {0x53a6e0, n_sema_wait}, {0x53a6f0, n_sema_poll}, {0x53a700, n_sema_poll}, {0x108380, n_plan}, {0x101fe8, n_search}, {0x2d36d8, n_camera} };   /* 0x145110 has to stay in place for n_camera */
 /* Observers: run before the original function, which then continues normally (its first two instructions must not branch). */
 static void o_alloc(Frame *f, Ctx *c) {                        /* 4f4080: allocate(size, alignment, ...) */
     if (f->r[5] > 0x10000 || f->r[4] > 0x1000000) { say("strange allocation: size %x alignment %x\n", (unsigned)f->r[4], (unsigned)f->r[5]); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }
@@ -313,8 +313,14 @@ u32 task_timed(u32 task, u32 time, u32 fn) {
 }
 /* the timed functions of a single picture, if it took longer than 45 ms */
 void time_picture(u32 us, u32 draws) {
-    static u32 last[NT], lines; if (!ntm) return; int slow = us > 45000 && draws > 150 && lines < 300; if (slow) { lines++; extern u32 pic_no; say("LONG %u: %u ms, %u draws:", (unsigned)pic_no, (unsigned)us / 1000, (unsigned)draws); }
-    for (u32 i = 0; i < ntm; i++) { u32 v = tm[i].us, d = v >= last[i] ? v - last[i] : v; last[i] = v; if (slow && d > 900) say(" %x %u.%u", (unsigned)tm[i].a, (unsigned)d / 1000, (unsigned)d / 100 % 10); } if (slow) say("\n");
+    static u32 last[NT], lines; int slow = us > 45000 && draws > 150 && lines < 300; if (slow) { lines++; extern u32 pic_no; say("LONG %u: %u ms, %u draws, until %u:", (unsigned)pic_no, (unsigned)us / 1000, (unsigned)draws, (unsigned)sceKernelGetSystemTimeLow()); }
+    for (u32 i = 0; i < ntm; i++) { u32 v = tm[i].us, d = v >= last[i] ? v - last[i] : v; last[i] = v; if (slow && d > 900) say(" %x %u.%u", (unsigned)tm[i].a, (unsigned)d / 1000, (unsigned)d / 100 % 10); }
+#ifdef EMUHIST
+    extern u32 emu_place[256], emu_from[256], emu_calls[256]; u32 all = 0; for (int i = 0; i < 256; i++) all += emu_calls[i]; if (slow) say(" emulated %u:", (unsigned)all);
+    for (int j = 0; j < 14 && slow; j++) { int b = 0; for (int i = 1; i < 256; i++) if (emu_calls[i] > emu_calls[b]) b = i; if (!emu_calls[b]) break; say(" %x<%x %u", (unsigned)emu_place[b], (unsigned)(emu_from[b] - D), (unsigned)emu_calls[b]); emu_calls[b] = 0; }
+    memset(emu_calls, 0, sizeof emu_calls);
+#endif
+    if (slow) say("\n");
 }
 u32 time_leave(void) { u32 t = sceKernelGetSystemTimeLow(), i = tm_id[--tm_d]; if (tm_key[tm_d]) { u32 k = 0; while (k < 127 && by_arg[k].key && by_arg[k].key != tm_key[tm_d]) k++; by_arg[k].key = tm_key[tm_d]; by_arg[k].us += t - tm_t[tm_d]; by_arg[k].n++; } if (!--tm[i].deep) tm[i].us += t - tm_t[tm_d]; return tm_ra[tm_d]; }
 void time_report(u32 pictures) {
@@ -341,6 +347,10 @@ void hooks_install(void) {
     for (unsigned i = 0; i < sizeof quick / sizeof *quick && !(slow >= 0 && !left[0]); i++) { char h[12]; snprintf(h, sizeof h, "%x", (unsigned)quick[i].a); if (strstr(left, h) || strstr(left, "quick")) { say("left out: %s\n", h); continue; }
         if (quick[i].a == 0x2d36d8) { extern int camera_step(void); if (!camera_step()) { say("camera: other code than expected, left as it is\n"); continue; } }
         u32 *t = (u32 *)(quick[i].a + D); t[0] = 2u << 26 | ((u32)quick[i].to >> 2 & 0x3ffffff); t[1] = 0; }
+    if (!(slow >= 0 && !left[0]) && !strstr(left, "4f4bf0")) {      /* malloc: only the search in its middle is replaced */
+        extern void best_fit(void); extern u32 best_fit_back; u32 *t = (u32 *)(0x4f4bf0 + 0x108 + D);
+        if (t[0] == 0x8d050000 && t[1] == 0x8ca20000 && t[27] == 0x809021) { best_fit_back = (u32)(t + 27); t[0] = 2u << 26 | ((u32)best_fit >> 2 & 0x3ffffff); t[1] = 0; } else say("malloc: other code than expected, left as it is\n");
+    }
     for (unsigned k = 0, nh = sizeof hooks / sizeof *hooks; k < nh + (slow >= 0 && !left[0] ? 0 : NF); k++) {
         if (k >= nh && left[0]) { char h[12]; snprintf(h, sizeof h, "%x", (unsigned)fast[k - nh].a); if (strstr(left, h)) { say("left out: %s\n", h); continue; } }
         PATCH(k < nh ? hooks[k].a : fast[k - nh].a); (void)w0; (void)w1; AT(k < nh ? hooks[k].h : fast[k - nh].h); JUMP(hook_tramp); *p++ = 0; }
