@@ -6,10 +6,12 @@
 #define G32(a) (*(u32 *)((a) + D))
 #define GF(a) (*(float *)((a) + D))
 
+u32 n_trees, n_nodes;                                            /* for the log: collision queries, scene graph nodes */
 /* ---------- collision: bounding box tree over the land's triangles ---------- */
 typedef struct { float lo[3], hi[3], r; u16 skip, leaves; } Node;      /* skip: nodes in this subtree, 1 = a leaf */
 /* 1efa38(tree, radius): one bit per triangle near the current sphere or ray, into the array at tree+200 */
 static void tree_mark(u32 t, float extra) {
+    n_trees++;
     const Node *n = *(Node **)(t + 152), *e = *(Node **)(t + 156); u32 *out = *(u32 **)(t + 200);
     const float *P = &GF(0x987858), *V = &GF(0x987868), *Q = &GF(0x989490), *N = &GF(0x9895d0); float px = P[0], py = P[1], pz = P[2], R = GF(0x80627c) + extra;
     float nx = N[0], ny = N[1], nz = N[2]; int mode = (nx != 0 || ny != 0 || nz != 0) ? (0 < R ? 1 : 0) : 2;
@@ -45,6 +47,7 @@ u32 fast_1f3ed8(Frame *f, Ctx *c) { u32 t = f->r[4]; tree_mark(t, 0); tests(f, t
 
 /* ---------- scene graph: 4343c8(visitor, node), a node with its own 4x3 matrix ---------- */
 u32 fast_node(Frame *f, Ctx *c) {
+    n_nodes++;
     u32 vis = f->r[4], ob = f->r[5]; u32 s = vis ? vis - 4 : 0; float m[16] __attribute__((aligned(16))); const float *a = (float *)(ob + 20), *p = *(float **)(s + 56);
     for (int i = 0; i < 4; i++, a += 3) for (int k = 0; k < 4; k++) m[i * 4 + k] = a[0] * p[k] + a[1] * p[4 + k] + a[2] * p[8 + k] + (i == 3 ? p[12 + k] : 0);
     u32 io[13] = {0}; u32 cl = *(u32 *)ob; io[0] = ob; io[1] = cl; io[12] = f->r[28]; game_call(*(u32 *)(cl + 20), io);

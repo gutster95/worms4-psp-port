@@ -1,6 +1,7 @@
 /* The game's graphics driver layer (XSPS2) on the PSP's GE.
    The original functions keep collecting vertex sources and states; the draw call, the shader binding and the matrices are played here. */
 #include "boot.h"
+#include <psppower.h>
 #include <pspgu.h>
 #include <pspdisplay.h>
 #include <pspge.h>
@@ -174,14 +175,25 @@ static void build(const Src *q, u32 n, u8 *o) {
         if (sh) { ((s16 *)p)[0] = ((s16 *)pc)[0]; ((s16 *)p)[1] = ((s16 *)pc)[1]; ((s16 *)p)[2] = ((s16 *)pc)[2]; } else { ((u32 *)p)[0] = ((u32 *)pc)[0]; ((u32 *)p)[1] = ((u32 *)pc)[1]; ((u32 *)p)[2] = ((u32 *)pc)[2]; }
     }
 }
-/* Two bones per point: result = B * weight + A * (1 - weight). A is the whole part of w, B its lowest bits (29 + 4 * slot), the weight the 4th texture value (VU1 program 1369). */
+/* Two bones per point: result = B * weight + A * (1 - weight). A is the whole part of w, B its lowest bits (29 + 4 * slot), the weight
+   the 4th texture value (VU1 program 1369). The vector unit holds bone B in M000, bone A in M100. */
+#define BONE(m, p) asm volatile("ulv.q C" #m "00, 0(%0)\n ulv.q C" #m "10, 16(%0)\n ulv.q C" #m "20, 32(%0)\n ulv.q C" #m "30, 48(%0)" : : "r"(p) : "memory")
 static void skin(const Src *q, u32 n, u8 *o, u32 ob, const u32 *list) {
-    const u16 *slot = (u16 *)(list + 16); u32 **bone = *(u32 ***)(ob + 132), nb = list[6]; const u8 *pt = q->pt, *pn = q->pn; const float *pc = (float *)q->pc; st_skin += n;
+    const u16 *slot = (u16 *)(list + 16); u32 **bone = *(u32 ***)(ob + 132), nb = list[6], la = ~0u, lb = ~0u; const u8 *pt = q->pt, *pn = q->pn; const float *pc = (float *)q->pc; st_skin += n;
     for (u32 i = 0; i < n; i++, o += 24, pc += 4, pt += q->ts, pn += q->ns) {
-        u32 b = ((((u32 *)pc)[3] & 0x3ff) - 29) >> 2, a = ((u32)pc[3] - 29) >> 2; if (a >= nb) a = 0; if (b >= nb) b = 0; const float *A = (float *)(bone[slot[a]] + 12), *B = (float *)(bone[slot[b]] + 12); float w = q->tn == 4 ? (q->tt == 2 ? ((s16 *)pt)[3] * (1 / 4096.0f) : ((float *)pt)[3]) : 1, x = pc[0], y = pc[1], z = pc[2], u = 1 - w, *P = (float *)(o + 12);
-        for (int k = 0; k < 3; k++) P[k] = (x * B[k] + y * B[4 + k] + z * B[8 + k] + B[12 + k]) * w; if (u != 0) for (int k = 0; k < 3; k++) P[k] += (x * A[k] + y * A[4 + k] + z * A[8 + k] + A[12 + k]) * u;
+        u32 b = ((((u32 *)pc)[3] & 0x3ff) - 29) >> 2, a = (u32)((int)pc[3] - 29) >> 2; if (a >= nb) a = 0; if (b >= nb) b = 0;
+        float w = q->tn == 4 ? (q->tt == 2 ? ((s16 *)pt)[3] * (1 / 4096.0f) : ((float *)pt)[3]) : 1;
+        if (b != lb) { lb = b; BONE(0, bone[slot[b]] + 12); }
+        asm volatile("ulv.q C200, 0(%0)\n vone.s S203\n vtfm4.q C210, E000, C200" : : "r"(pc) : "memory");
+        if (w != 1) { if (a != la) { la = a; BONE(1, bone[slot[a]] + 12); }
+            asm volatile("mtv %0, S220\n vocp.s S221, S220\n vtfm4.q C230, E100, C200\n vscl.t C210, C210, S220\n vscl.t C230, C230, S221\n vadd.t C210, C210, C230" : : "r"(w)); }
+        asm volatile("sv.s S210, 12(%0)\n sv.s S211, 16(%0)\n sv.s S212, 20(%0)" : : "r"(o) : "memory");
         if (q->tt == 2) { ((u16 *)o)[0] = ((u16 *)pt)[0] ^ 0x8000; ((u16 *)o)[1] = ((u16 *)pt)[1] ^ 0x8000; } else { ((u16 *)o)[0] = (int)(((float *)pt)[0] * 4096) ^ 0x8000; ((u16 *)o)[1] = (int)(((float *)pt)[1] * 4096) ^ 0x8000; }
-        ((u32 *)o)[1] = 0xffffffff; if (q->nn) { const s8 *N = (s8 *)pn; const float *M = w >= 0.5f ? B : A; for (int k = 0; k < 3; k++) { int v = N[0] * M[k] + N[1] * M[4 + k] + N[2] * M[8 + k]; o[8 + k] = v > 127 ? 127 : v < -127 ? -127 : v; } o[11] = 0; } else ((u32 *)o)[2] = 0x7f0000;
+        ((u32 *)o)[1] = 0xffffffff;
+        if (q->nn) { u32 v = pn[0] | pn[1] << 8 | pn[2] << 16; asm volatile("mtv %0, S200\n vc2i.s C220, S200\n vi2f.q C220, C220, 24" : : "r"(v));
+            if (w >= 0.5f) asm volatile("vtfm3.t C230, E000, C220"); else asm volatile("vtfm3.t C230, E100, C220");
+            asm volatile("vzero.s S233\n vf2in.q C230, C230, 24\n vi2c.q S200, C230\n sv.s S200, 8(%0)" : : "r"(o) : "memory"); }
+        else ((u32 *)o)[2] = 0x7f0000;
     }
 }
 /* Is the box outside one side of the view? proj * model row by row */
@@ -246,7 +258,8 @@ u32 gx_particles(Frame *f, Ctx *c) {
 }
 
 /* ---------- pictures ---------- */
-static void shot(int n) { extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); void *p; int w, m; sceDisplayGetFrameBuf(&p, &w, &m, 1); sceIoWrite(o, (void *)((u32)p | 0x40000000), 512 * H * 2); sceIoClose(o); }
+static void shot(int n) { extern char home[]; char s[160]; static int on = -1; if (on < 0) { SceUID q = sceIoOpen("noshots.txt", PSP_O_RDONLY, 0); on = q < 0; if (q >= 0) sceIoClose(q); } if (!on) return;   /* noshots.txt: not over USB, large writes beside others put usbhostfs out of step */
+    snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); void *p; int w, m; sceDisplayGetFrameBuf(&p, &w, &m, 1); sceIoWrite(o, (void *)((u32)p | 0x40000000), 512 * H * 2); sceIoClose(o); }
 extern u32 *emu_prof; static u32 prof_from; static SceUID prof_block;
 #define PROF_BYTES 0x490000
 static void prof_start(void) {                                 /* only when profile.txt names the picture to start at */
@@ -274,7 +287,7 @@ static void fps_count(void) {
     if (fps_on < 0) { SceUID o = sceIoOpen("nofps.txt", PSP_O_RDONLY, 0); fps_on = o < 0; if (o >= 0) sceIoClose(o); fps_t0 = fps_last = now; }
     if (!n_draw) return;
     st_draw += n_draw; st_vert += n_vert; st_ge += ge_us; d = now - fps_last; fps_last = now; fps_n++; if (d > fps_worst) fps_worst = d;
-    if (now - fps_t0 >= 1000000) { fps_show = (fps_n * 1000000ull + (now - fps_t0) / 2) / (now - fps_t0); say("fps %u, longest %u ms, per picture: GE %u us, waited for it %u us, draws %u, vertices %u, converted %u, skinned %u\n", (unsigned)fps_show, (unsigned)(fps_worst + 500) / 1000, (unsigned)(st_ge / fps_n), (unsigned)(st_wait / fps_n), (unsigned)(st_draw / fps_n), (unsigned)(st_vert / fps_n), (unsigned)(st_new / fps_n), (unsigned)(st_skin / fps_n)); { extern void kernel_stacks(void); static int k; if (k++ % 4 == 0) kernel_stacks(); } st_ge = st_wait = st_draw = st_vert = st_new = st_skin = 0; fps_t0 = now; fps_n = fps_worst = 0; }
+    if (now - fps_t0 >= 1000000) { fps_show = (fps_n * 1000000ull + (now - fps_t0) / 2) / (now - fps_t0); say("fps %u, longest %u ms, per picture: GE %u us, waited for it %u us, draws %u, vertices %u, converted %u, skinned %u\n", (unsigned)fps_show, (unsigned)(fps_worst + 500) / 1000, (unsigned)(st_ge / fps_n), (unsigned)(st_wait / fps_n), (unsigned)(st_draw / fps_n), (unsigned)(st_vert / fps_n), (unsigned)(st_new / fps_n), (unsigned)(st_skin / fps_n));  { extern u32 n_trees, n_nodes; static u32 vb0; extern volatile u32 hw_vblanks; say("  cpu %d MHz, per picture: %u collision queries, %u nodes, %u/10 vblanks\n", scePowerGetCpuClockFrequencyInt(), (unsigned)(n_trees / fps_n), (unsigned)(n_nodes / fps_n), (unsigned)((hw_vblanks - vb0) * 10 / fps_n)); n_trees = n_nodes = 0; vb0 = hw_vblanks; } { extern void kernel_stacks(void); static int k; if (k++ % 4 == 0) kernel_stacks(); } st_ge = st_wait = st_draw = st_vert = st_new = st_skin = 0; fps_t0 = now; fps_n = fps_worst = 0; }
 }
 static void fps_draw(u32 offset) {
     static const u16 font[10] = {075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717};
@@ -288,7 +301,7 @@ void gx_end(Frame *f, Ctx *c) {
     if (wd_stop == 1) { wd_stop = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending between two pictures\n"); report_hang(); sceDisplayWaitVblankStart(); finish(); }
     if (!in_frame) return; in_frame = 0; fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; fps_draw((frame_no - 1) % 3 * FB_SIZE); sceDisplaySetFrameBuf((void *)(0x04000000 + (frame_no - 1) % 3 * FB_SIZE), 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); }
-    { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 300 == 0 && full >= 600 && full <= 3900) { last = full; sceDisplayWaitVblankStart(); shot(full / 300 - 1); } }
+    { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 60 == 0 && full >= 480 && full <= 1140) { last = full; sceDisplayWaitVblankStart(); shot(full / 60 - 7); } }
     sceKernelDcacheWritebackAll(); ge_start = sceKernelGetSystemTimeLow(); sceGuSendList(GU_TAIL, lists[frame_no & 1], 0); frame_no++; t_frame = sceKernelGetSystemTimeLow();
 }
 u32 gx_pictures(void) { return n_full; }

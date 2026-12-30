@@ -184,7 +184,10 @@ static void o_turn(Frame *f, Ctx *c) { u32 *t = (u32 *)f->r[19]; say("object tur
 /* once per picture, in the middle of functions: the complete way through emu_tramp */
 static const struct { u32 a; void (*o)(Frame *, Ctx *); } observers[] = { {0x3d1eb0, o_g0}, {0x3d2820, gx_end}, {0x3d0d58, gx_clear} };
 /* at the start of functions, often: the light way */
-static const struct { u32 a; void (*o)(Frame *, Ctx *); } light[] = { {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
+/* The file "seed.txt" fixes the start value of the random numbers: the same scene in every run, for measurements. */
+static u32 seed;
+static void o_seed(Frame *f, Ctx *c) { static int n; if (n++ < 24) say("random numbers start at %08x, asked by %06x\n", (unsigned)f->r[4], (unsigned)(f->r[31] - D)); if (seed) f->r[4] = seed; }
+static const struct { u32 a; void (*o)(Frame *, Ctx *); } light[] = { {0x3be228, o_seed}, {0x3be358, o_seed}, {0x3be490, o_seed}, {0x559930, o_seed}, {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
 extern void hook_tramp(void), obs_tramp(void); extern int fixed_set;
 /* fast.c: rewritten hot functions; the file "slow.txt" leaves them out, for comparisons */
 extern u32 fast_tree(Frame *, Ctx *), fast_1f0478(Frame *, Ctx *), fast_1f05f0(Frame *, Ctx *), fast_1f3e10(Frame *, Ctx *), fast_1f3ed8(Frame *, Ctx *), fast_node(Frame *, Ctx *);
@@ -194,6 +197,7 @@ u32 hook_call(Frame *f, Ctx *c, int i) {
     if (i >= 0x1000) { observers[i - 0x1000].o(f, c); return 0; }
     u32 r = i >= 0x800 ? fast[i - 0x800].h(f, c) : hooks[i].h(f, c); set_v0(f, c, r); return r; }
 void hooks_install(void) {
+    { SceUID o = sceIoOpen("seed.txt", PSP_O_RDONLY, 0); char t[12] = {0}; unsigned v = 0; if (o >= 0) { sceIoRead(o, t, 11); sceIoClose(o); sscanf(t, "%u", &v); seed = v; } }
     for (unsigned i = 0; i < sizeof direct / sizeof *direct; i++) { u32 *t = (u32 *)(direct[i].a + D); t[0] = 2u << 26 | ((u32)direct[i].to >> 2 & 0x3ffffff); t[1] = 0; }
     u32 *p = (u32 *)HOOK_CODE;
     for (unsigned i = 0; i < sizeof observers / sizeof *observers; i++) {
