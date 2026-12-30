@@ -17,6 +17,7 @@ if [ $ok = 0 ] && [ -n "$PID" ] && tasklist | grep -qi "usbhostfs_pc.* $PID "; t
   for i in 1 2 3 4 5 6; do sh_ "ls host0:/" | grep -q "$1.prx" && { ok=1; break; }; sleep 1; done
 fi
 [ $ok = 1 ] || { echo "no PSPLink connection"; sh_ "ls host0:/"; cat "$ROOT/build/usbhostfs.log" "$ROOT/build/usbhostfs.err"; exit 1; }
+[ -s "$HOST/oc.txt" ] && { rm -f "$HOST/oc.log"; sh_ "ldstart host0:/w4oc.prx $(cat "$HOST/oc.txt")" > /dev/null; sleep 3; cat "$HOST/oc.log"; }      # overclocked, only with the user's consent (runtime/oc)
 sh_ "./$1.prx" | head -5
 for i in $(seq 1 "${2:-8}"); do grep -q ^done "$HOST/results.txt" 2>/dev/null && break; sleep 1; done
 cat "$HOST/results.txt" 2>/dev/null; grep -q ^done "$HOST/results.txt" 2>/dev/null || { echo "NOT FINISHED"; sh_ "exprint"; }
