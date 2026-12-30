@@ -281,7 +281,6 @@ static void skin(const Src *q, u32 n, u8 *o, u32 ob, const u32 *list) {
 }
 /* Skinned sets repeat a point for every triangle that uses it. Each different point is kept once, packed and sorted by its bones; an index
    list puts the triangles together again. */
-typedef struct { float x, y, z, w; u32 uv, normal; u16 a, b; u32 pad; } SkinV;
 typedef struct { u32 pc, pt, pn, n, sig, list, nu; SkinV *v; u16 *ix; } Skinned;
 #define NSKIN 256
 static Skinned *skins; static u32 n_skins;
@@ -303,8 +302,15 @@ static Skinned *skin_set(const Src *q, u32 n, const u32 *list) {
     qsort(v, nu, sizeof *v, by_bones); for (u32 i = 0; i < nu; i++) place[v[i].pad] = i;
     u32 need = ((nu * sizeof(SkinV) + 15) & ~15u) + ((n * 2 + 15) & ~15u); if (skin_n + need > SKIN_BYTES) { cache_full = 1; gx_free(v); gx_free(hash); return 0; }
     *k = (Skinned){(u32)q->pc, (u32)q->pt, (u32)q->pn, n, sig, (u32)list, nu, (SkinV *)(cache + CACHE_BYTES + skin_n), 0}; k->ix = (u16 *)((u8 *)k->v + ((nu * sizeof(SkinV) + 15) & ~15u)); skin_n += need;
-    memcpy(k->v, v, nu * sizeof *v); for (u32 i = 0; i < n; i++) k->ix[i] = place[of[i]]; gx_free(v); gx_free(hash);
+    memcpy(k->v, v, nu * sizeof *v); for (u32 i = 0; i < n; i++) k->ix[i] = place[of[i]]; if (me_on) sceKernelDcacheWritebackRange((void *)((u32)k->v & ~63u), (need + 127) & ~63u); gx_free(v); gx_free(hash);
     if (n_skins++ < 6) say("skinned set: %u points, %u different, %u bones\n", (unsigned)n, (unsigned)nu, (unsigned)nb); return k;
+}
+/* The points of a skinned set are computed by the Media Engine (skin_points in me.c), the main CPU only copies the bones into the record: they change with the next pose.
+   noskin.txt: the main CPU does it. */
+static int skin_record(const Skinned *k, u8 *o, u32 ob, const u32 *list) {
+    static int off = -1; if (off < 0) { SceUID f = sceIoOpen("noskin.txt", PSP_O_RDONLY, 0); off = f >= 0; if (f >= 0) sceIoClose(f); } if (off || ((u32)o & 63)) return 0;
+    const u16 *slot = (u16 *)(list + 16); u32 **bone = *(u32 ***)(ob + 132), nb = list[6]; if (nb > 128) return 0; u32 *p = record(R_SKIN, W_SKIN + nb * 16, 0); if (!p) return 0;
+    p[1] = (u32)o; p[2] = (u32)k->v; p[3] = k->nu; p += W_SKIN; for (u32 i = 0; i < nb; i++, p += 16) memcpy(p, bone[slot[i]] + 12, 64); st_skin += k->nu; return 1;
 }
 static void skin_packed(const Skinned *k, u8 *o, u32 ob, const u32 *list) {
     const u16 *slot = (u16 *)(list + 16); u32 **bone = *(u32 ***)(ob + 132), la = ~0u, lb = ~0u; const SkinV *v = k->v, *e = v + k->nu; st_skin += k->nu;
@@ -475,8 +481,8 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
     const u16 *index = 0; u8 *v = 0; float sx = 1, sy = 1, sz = 1; if (q.sh) { sx = GF(0x6f7340); sy = GF(0x6f7344); sz = GF(0x6f7348); }
     if (prim >= 5) {
         u32 set = f->r[16], ob = f->r[17]; static u32 said; if (q.ct != 4 || q.cn != 4) return 0; if (said < 6 && ++said) say("skin prim %u n %u uv %d*%d normals %d*%d\n", (unsigned)prim, (unsigned)n, q.tt, q.tn, q.nt, q.nn);
-        const u32 *bl = *(u32 **)(set + (prim == 6 ? 96 : 92)); Skinned *k = skin_set(&q, n, bl); if (!(v = pool(24 * (k ? k->nu : n)))) return 0;
-        if (k) { skin_packed(k, v, ob, bl); index = k->ix; } else skin(&q, n, v, ob, bl); type = GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D; prim = prim == 6 ? 3 : 2;
+        const u32 *bl = *(u32 **)(set + (prim == 6 ? 96 : 92)); Skinned *k = skin_set(&q, n, bl); if (!(v = pool(24 * (k ? k->nu : n) + 127))) return 0; v = (u8 *)(((u32)v + 63) & ~63u);      /* whole cache lines */
+        if (k) { if (!skin_record(k, v, ob, bl)) skin_packed(k, v, ob, bl); index = k->ix; } else skin(&q, n, v, ob, bl); type = GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D; prim = prim == 6 ? 3 : 2;
     } else if (kept && prim != 4 && (fixed_set || n > 12)) {
         u32 h = ((u32)q.pc * 0x9e3779b1 ^ (u32)q.pr * 0x85ebca6b ^ n * 0xc2b2ae35) >> 20; Kept *k = 0; int t = 0; u32 h0 = h, hole = NKEPT, old = h;
         for (; t < 8; t++, h = (h + 1) & (NKEPT - 1)) { Kept *e = kept + h; if (e->pc == (u32)q.pc && e->pt == (u32)q.pt && e->pr == (u32)q.pr && e->pn == (u32)q.pn && e->n == n && e->fmt == (fmt ^ q.lit ^ q.small << 2)) { k = e; break; } if (!e->v && hole == NKEPT) hole = h; if (e->used < kept[old].used) old = h; }
@@ -616,12 +622,13 @@ static void fps_draw(u32 offset) {
     for (int d = 1; d >= 0; d--, v /= 10) { if (!d && !v) break; for (int i = 0; i < 60; i++) { int c = i % 6, r = i / 6; if (font[v % 10] >> (14 - (r / 2 * 3 + c / 2)) & 1) fb[(y0 + r) * 512 + x0 + d * 8 + c] = 0xffff; } }
 }
 /* The last record; waits until the Media Engine is through. mecheck.txt: every 16th picture the main CPU does the same work into other memory and compares */
+static u32 n_skin_checked, n_skin_bad; static float skin_off;
 static void records_end(void) {
     record(R_END, 1, O_END); record(R_LAST, 1, 0); MeResult r = {0, 0, 0}; const u32 *all = streams[frame_no & 1]; int ok = 0;
     if (me_on) {
         sceKernelDcacheWritebackRange(sp_sent, ((u32)sp - (u32)sp_sent + 63) & ~63u); me_publish(sp); u32 t = sceKernelGetSystemTimeLow(); ok = me_wait(&r); t = sceKernelGetSystemTimeLow() - t; me_waits += t; if (t > me_wait_max) me_wait_max = t; me_pics++;
         if (!ok) { say("the Media Engine does not answer any more\n"); me_stop(); }
-        else if (check_mem && !(frame_no & 15)) { MeResult q = {0, 0, 0}; me_work(all, 0, (u32)check_mem - (u32)outs[frame_no & 1], 0, &q); const u32 *a = (u32 *)((u32)outs[frame_no & 1] | 0x40000000), *b = (u32 *)((u32)check_mem | 0x40000000); u32 d = q.words != r.words; for (u32 i = 0; i < q.words && i < r.words; i++) if (a[i] != b[i]) { if (d++ == 0 && n_differ < 8) say("CHECK word %u: main CPU %08x, Media Engine %08x\n", (unsigned)i, (unsigned)b[i], (unsigned)a[i]); } n_check++; if (d) { if (n_differ++ < 8) say("CHECK picture %u: %u of %u words differ (%u)\n", (unsigned)frame_no, (unsigned)d, (unsigned)q.words, (unsigned)r.words); } }
+        else if (check_mem && !(frame_no & 15)) { MeResult q = {0, 0, 0}; me_work(all, 0, (u32)check_mem - (u32)outs[frame_no & 1], 0, &q); n_skin_checked += q.skinned; n_skin_bad += q.skin_bad; if (q.skin_off > skin_off) skin_off = q.skin_off; const u32 *a = (u32 *)((u32)outs[frame_no & 1] | 0x40000000), *b = (u32 *)((u32)check_mem | 0x40000000); u32 d = q.words != r.words; for (u32 i = 0; i < q.words && i < r.words; i++) if (a[i] != b[i]) { if (d++ == 0 && n_differ < 8) say("CHECK word %u: main CPU %08x, Media Engine %08x\n", (unsigned)i, (unsigned)b[i], (unsigned)a[i]); } n_check++; if (d) { if (n_differ++ < 8) say("CHECK picture %u: %u of %u words differ (%u)\n", (unsigned)frame_no, (unsigned)d, (unsigned)q.words, (unsigned)r.words); } }
     }
     if (!ok) me_work(all, 0, 0, 0, &r); n_hidden += r.hidden; n_vert += r.verts; n_words += r.words;
 }
@@ -648,7 +655,7 @@ void gx_end(Frame *f, Ctx *c) {
 }
 u32 gx_pictures(void) { return n_full; }
 void gx_report(void) {
-    say("Media Engine: %u pictures, waited for it %u us each, at most %u; %u words of commands in all; checked %u, different %u\n", (unsigned)me_pics, (unsigned)(me_pics ? me_waits / me_pics : 0), (unsigned)me_wait_max, (unsigned)n_words, (unsigned)n_check, (unsigned)n_differ);
+    say("Media Engine: %u pictures, waited for it %u us each, at most %u; %u words of commands in all; checked %u, different %u; skinned points checked %u, different %u, the others off by %f at most\n", (unsigned)me_pics, (unsigned)(me_pics ? me_waits / me_pics : 0), (unsigned)me_wait_max, (unsigned)n_words, (unsigned)n_check, (unsigned)n_differ, (unsigned)n_skin_checked, (unsigned)n_skin_bad, skin_off);
     prof_end();
 #ifdef WHY
     if (kept) { u32 n = 0, by = 0, lit = 0, small = 0, twin = 0, twinb = 0, young = 0, youngb = 0;

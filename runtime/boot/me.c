@@ -17,6 +17,25 @@ static void planes_of(float q[10][4], const float *m, const float *p) {
 static inline int outside(float q[10][4], const float *c, const float *e) {
     for (int k = 0; k < 5; k++) { const float *a = q[k], *b = q[5 + k]; if (a[3] + a[0] * c[0] + a[1] * c[1] + a[2] * c[2] + b[0] * e[0] + b[1] * e[1] + b[2] * e[2] < 0) return 1; } return 0;
 }
+/* Skinned points, 24 bytes each for the GE: texture, colour, normal, place. The normal follows the heavier bone and is rounded down, as the vector unit of the main CPU does it. */
+static inline me_u32 byte_of(float a) { int i = (int)(a + 128.0f); return (i < 0 ? 0 : i > 255 ? 255 : i) - 128 & 255; }
+static void skin_points(me_u32 *o, const SkinV *v, me_u32 n, const float *bones, int engine) {
+    for (me_u32 i = 0; i < n; i++, v++, o += 6) {
+        if (engine && !(i & 63)) snd_poll();
+        const float *b = bones + v->b * 16, *m = b; float x = v->x, y = v->y, z = v->z, w = v->w, X = b[0] * x + b[4] * y + b[8] * z + b[12], Y = b[1] * x + b[5] * y + b[9] * z + b[13], Z = b[2] * x + b[6] * y + b[10] * z + b[14];
+        if (v->a != v->b || w != 1) { const float *a = bones + v->a * 16; float u = 1 - w; if (w < 0.5f) m = a;
+            X = X * w + (a[0] * x + a[4] * y + a[8] * z + a[12]) * u; Y = Y * w + (a[1] * x + a[5] * y + a[9] * z + a[13]) * u; Z = Z * w + (a[2] * x + a[6] * y + a[10] * z + a[14]) * u; }
+        me_u32 c = v->normal, k = 0x7f0000; if (!(c >> 24)) { float r = (int8_t)c, s = (int8_t)(c >> 8), t = (int8_t)(c >> 16); k = byte_of(m[0] * r + m[4] * s + m[8] * t) | byte_of(m[1] * r + m[5] * s + m[9] * t) << 8 | byte_of(m[2] * r + m[6] * s + m[10] * t) << 16; }
+        o[0] = v->uv; o[1] = 0xffffffff; o[2] = k; ((float *)o)[3] = X; ((float *)o)[4] = Y; ((float *)o)[5] = Z;
+    }
+}
+static void skin_check(const me_u32 *p, MeResult *r) {         /* mecheck.txt: the main CPU computes the points as well and looks at what is in the memory */
+    me_u32 t[6]; const volatile me_u32 *q = (const volatile me_u32 *)(p[1] | 0x40000000);
+    for (me_u32 i = 0; i < p[3]; i++, q += 6) { skin_points(t, (const SkinV *)p[2] + i, 1, (const float *)(p + W_SKIN), 0); int bad = q[0] != t[0] || q[1] != t[1];
+        for (int k = 0; k < 24; k += 8) { int d = (int8_t)(q[2] >> k) - (int8_t)(t[2] >> k); bad |= d > 1 || d < -1; }      /* the last bit may differ, the two processors round differently */
+        for (int k = 3; k < 6; k++) { union { me_u32 u; float f; } a, b; a.u = q[k]; b.u = t[k]; float d = __builtin_fabsf(a.f - b.f); if (!(d < 0.01f)) bad = 1; else if (d > r->skin_off) r->skin_off = d; }
+        r->skinned++; r->skin_bad += bad; }
+}
 #define BASE_AND(cmd, a) { me_u32 x = (me_u32)(a); *o++ = 0x10000000 | (x >> 8 & 0x0f0000); *o++ = (me_u32)(cmd) << 24 | (x & 0xffffff); }
 /* Never read behind a record: the next line may not have been sent yet, and once in the cache its old content would stay.
    shift: added to every address written to (check run of the main CPU into other memory). engine: waits for records not yet there. */
@@ -32,6 +51,7 @@ void me_work(const me_u32 *p, volatile MeShared *s, me_u32 shift, int engine, Me
         case R_END: if (o) { *o++ = 0x0b000000; words += o - from; } o = 0; break;
         case R_PROJ: for (int i = 0; i < 16; i++) proj[i] = f[1 + i]; planes_ok = 0; *o++ = 0x3e000000; for (int i = 0; i < 16; i++) *o++ = 0x3f000000 | fbits(proj[i]); break;
         case R_HEAD: head = p; planes_ok = 0; head_new = 1; break;
+        case R_SKIN: if (shift) { skin_check(p, r); break; } skin_points((me_u32 *)p[1], (const SkinV *)p[2], p[3], (const float *)(p + W_SKIN), engine); if (engine) meLibDcacheWritebackInvalidateRange(p[1], (p[3] * 24 + 63) & ~63u); break;
         case R_FORGET: if (engine) meLibDcacheWritebackInvalidateAll(); break;
         case R_RUN: {                                          /* shapes that follow each other with the same matrix */
             const me_u32 *e = p + W_RUN; const float *sc = f + 3, *h = f + 6; float q[10][4]; int first = 1; planes_of(q, h, proj); if (head) head_new = 1;

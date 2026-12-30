@@ -184,3 +184,7 @@
   records, 25.9 ms on average, 102 pictures over 33 ms.
 * A run of 230 s with another seed (`seed.txt` 777, still with the display records and the old nodes) is much heavier: 35.2 ms on average, 3,738 of 5,289 pictures over 33 ms,
   up to 690 draws. The usual test match is too light to judge by; measure both.
+* Skinning on the Media Engine (`R_SKIN`, `skin_points` in me.c): the main CPU only copies the bones into the record. Heavy match (seed 777, same build, 74 s): 35.3 -> 32.7 ms of
+  work on average, 999 -> 356 pictures over 33 ms; the usual match 25.0 ms, 77 over 33. The main CPU still waits only 20 us a picture for the Media Engine.
+  `mecheck.txt` now computes the points on the main CPU too: of 364,020 none differs, the others are off by 0.0003 units at most. The two processors round the last bit differently,
+  which is also why single words of commands "differ". `noskin.txt`: the main CPU does the skinning.
