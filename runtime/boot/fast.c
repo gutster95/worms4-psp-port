@@ -187,13 +187,16 @@ static void vec_grow(u32 *v, u32 size) {
     if (v[1] != v[3]) return; if (!h_free) { h_alloc = hot_addr(0x4f6430); h_alloc2 = hot_addr(0x563758); h_free = hot_addr(0x4f42b8); }
     u32 used = v[1] - v[0], bytes = used ? used * 2 : size, n = node_call(bytes, 0, h_alloc); if (!n) n = node_call(bytes, 0, h_alloc2); if (used) memcpy((void *)n, (void *)v[0], used); if (v[0]) node_call(v[0], 0, h_free); v[0] = n; v[1] = n + used; v[3] = n + bytes;
 }
+/* the call of a task; tasks.txt: timed, with the function called */
+extern u32 task_watch; extern u32 task_timed(u32 task, u32 time, u32 fn);
+static inline u32 node_callt(u32 task, u32 time, u32 fn) { return task_watch ? task_timed(task, time, fn) : node_call(task, time, fn); }
 void n_schedule(u32 *queues, u32 number, u32 now) {
     B8(0x6fb4c8 + D, 0) = 1;
     while (!B8(MANAGER, 56)) {
         u32 best = ~0u, *q = 0; for (u32 i = 0; i < number; i++) { const u32 *v = (u32 *)queues[3 * i]; if (v[0] == v[1]) continue; u32 t = W32(v[0], 4); if (t <= now && t < best) { best = t; q = queues + 3 * i; } }
         if (!q) return; u32 *v = (u32 *)q[0], id = W32(v[0], 0), time = W32(v[0], 4), rest = v[1] - v[0] - 8; if (rest) memmove((void *)v[0], (void *)(v[0] + 8), rest); v[1] -= 8;
         u32 tab = q[2], e = id == ~0u ? 0 : W32(tab, 0) + (id & 0xfff) * 36; if (!e || W32(e, 20) != id) continue;
-        u32 task = W32(e, 12); W32(tab, 36) = time; W32(MANAGER, 52) = time; n_events++; u32 dt = node_call(task, time, VT(task, 32));
+        u32 task = W32(e, 12); W32(tab, 36) = time; W32(MANAGER, 52) = time; n_events++; u32 dt = node_callt(task, time, VT(task, 32));
         if (B8(MANAGER, 56)) { now = time; W32(q[2], 32) = time; W32(MANAGER, 48) = time; }
         if (!dt) { v = (u32 *)q[1]; vec_grow(v, 4); W32(v[1], 0) = id; v[1] += 4; continue; } if (dt == ~0u) continue;
         time += dt; u32 lo = 0, hi = (v[1] - v[0]) >> 3; const u32 *ev = (const u32 *)v[0]; while (lo < hi) { u32 mid = (lo + hi) >> 1; if (event_before(id, time, ev + 2 * mid)) hi = mid; else lo = mid + 1; }

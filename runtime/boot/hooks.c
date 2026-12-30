@@ -301,6 +301,11 @@ void kid_enter(Frame *f, Ctx *c, u32 to) {
     static struct { u32 to, i; } memo[1024]; u32 h = to >> 2 & 1023, i = 0; if (memo[h].to == to) { time_enter(f, c, memo[h].i); return; }
     u32 a = original(to - D); while (i < ntm && tm[i].a != a) i++; if (i == ntm) { if (ntm == NT) i = 0; else tm[ntm++].a = a; } memo[h].to = to; memo[h].i = i; time_enter(f, c, i);
 }
+u32 task_watch;
+u32 task_timed(u32 task, u32 time, u32 fn) {
+    extern u32 node_call(u32, u32, u32); u32 a = original(fn - D), i = 0; while (i < ntm && tm[i].a != a) i++; if (i == ntm) { if (ntm == NT) i = 0; else tm[ntm++].a = a; }
+    u32 t = sceKernelGetSystemTimeLow(), r = node_call(task, time, fn); tm[i].us += sceKernelGetSystemTimeLow() - t; tm[i].n++; return r;
+}
 u32 time_leave(void) { u32 t = sceKernelGetSystemTimeLow(), i = tm_id[--tm_d]; if (tm_key[tm_d]) { u32 k = 0; while (k < 127 && by_arg[k].key && by_arg[k].key != tm_key[tm_d]) k++; by_arg[k].key = tm_key[tm_d]; by_arg[k].us += t - tm_t[tm_d]; by_arg[k].n++; } if (!--tm[i].deep) tm[i].us += t - tm_t[tm_d]; return tm_ra[tm_d]; }
 void time_report(u32 pictures) {
     static u32 turn; if (!ntm) return; say("times:"); if (ntm == NT) say(" (list full)"); for (u32 i = 0; i < ntm; i++) { u32 v = tm[i].us / pictures; if (v < 20) { tm[i].us = tm[i].n = 0; continue; } say(" %06x %u.%02u ms (%u)", (unsigned)tm[i].a, (unsigned)v / 1000, (unsigned)v % 1000 / 10, (unsigned)(tm[i].n / pictures)); tm[i].us = tm[i].n = 0; } say("\n"); tm_chain = turn++ % ntm;
@@ -333,6 +338,7 @@ void hooks_install(void) {
             w[0] = 2u << 26 | ((u32)p >> 2 & 0x3ffffff); w[1] = 0; u32 back = (u32)(p + 7);
             *p++ = 0x3c190000 | back >> 16; *p++ = 0x37390000 | (back & 0xffff); AT(o_time); JUMP(obs_tramp); *p++ = 0x24180000 | ntm++; *p++ = 0; for (int i = 0; i < k; i++) *p++ = o3[i]; if (!j0 && !j1) { JUMP(w + 2); *p++ = 0; } } }
     { SceUID o = sceIoOpen("args.txt", PSP_O_RDONLY, 0); char t[12] = {0}; if (o >= 0) { sceIoRead(o, t, 11); sceIoClose(o); arg_fn = strtoul(t, 0, 16); } }
+    { SceUID o = sceIoOpen("tasks.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoClose(o); task_watch = 1; } }
     { extern int rays_all; SceUID o = sceIoOpen("rays.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoClose(o); rays_all = 1; } }
     { SceUID o = sceIoOpen("kids.txt", PSP_O_RDONLY, 0); static char t[800]; int seen = 0, lost = 0; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }
         for (char *q = t; *q;) { char *e; u32 a = strtoul(q, &e, 16), b; if (e == q) break; b = strtoul(e, &q, 16); b = moved_end(a, b); a = moved(a);
