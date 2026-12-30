@@ -188,3 +188,7 @@
   work on average, 999 -> 356 pictures over 33 ms; the usual match 25.0 ms, 77 over 33. The main CPU still waits only 20 us a picture for the Media Engine.
   `mecheck.txt` now computes the points on the main CPU too: of 364,020 none differs, the others are off by 0.0003 units at most. The two processors round the last bit differently,
   which is also why single words of commands "differ". `noskin.txt`: the main CPU does the skinning.
+* Tried and taken back: figures less than 45 pixels in radius posed every 2nd picture only. 32.7 -> 30.6 ms in the heavy match, but far worms lost parts or were not drawn at all, so part
+  of that gain is false. Not caused by the resting spheres (`norest.txt` changes nothing); something of a figure in view seems to be reset every picture and only restored by the pose.
+  The visible worm in `shot1` to `shot3` (far left, on the wagon) shows it: enlarge it after every change to figures, `shotdiff.py` reports under 200 pixels only.
+* Phases of the heavy match (ms a picture, with watches): logic 6.5, of that the camera 3.4 (rays against objects, 1e5690); visibility 6.1; drawing pass 7.0; figures 3.2; spheres 2.4.
