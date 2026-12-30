@@ -162,7 +162,7 @@ u32 n_bounds(u32 vis, u32 node) {                                               
 /* The visitor's own sphere (+44) and the box around it (+60): 42e350 returns the sphere, 42e358 sets both */
 extern u32 node_call3(u32 a, u32 b, u32 c, u32 fn), hot_addr(u32 a);
 static u32 h_get, h_put, h_angles, h_queue, h_record;
-void fast_init(void) { static Rest table[NREST] __attribute__((aligned(64))); rest = table; { char t[8] = {0}; SceUID o = sceIoOpen("tiny.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); tiny_px = 0; for (char *c = t; *c >= '0' && *c <= '9'; c++) tiny_px = tiny_px * 10 + (*c - '0'); } } h_get = hot_addr(0x42e350); h_put = hot_addr(0x42e358); h_angles = hot_addr(0x42beb0); h_queue = hot_addr(0x4339b8); h_record = hot_addr(0x4e8c98); { SceUID o = sceIoOpen("norest.txt", PSP_O_RDONLY, 0); if (o >= 0) { rest_off = 1; sceIoClose(o); } } }
+void fast_init(void) { static Rest table[NREST] __attribute__((aligned(64))); rest = table; { char t[8] = {0}; SceUID o = sceIoOpen("tiny.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); tiny_px = 0; for (char *c = t; *c >= '0' && *c <= '9'; c++) tiny_px = tiny_px * 10 + (*c - '0'); } } h_get = hot_addr(0x42e350); h_put = hot_addr(0x42e358); h_angles = hot_addr(0x42beb0); h_queue = hot_addr(0x4339b8); h_record = hot_addr(0x4e8c98); { extern int run_off; SceUID o = sceIoOpen("norun.txt", PSP_O_RDONLY, 0); if (o >= 0) { run_off = 1; sceIoClose(o); } } { extern int lights_all; SceUID o = sceIoOpen("nolights.txt", PSP_O_RDONLY, 0); if (o >= 0) { lights_all = 1; sceIoClose(o); } } { SceUID o = sceIoOpen("norest.txt", PSP_O_RDONLY, 0); if (o >= 0) { rest_off = 1; sceIoClose(o); } } }
 static inline const u32 *sphere_get(u32 s) { u32 fn = VT(s, 64); return fn == h_get ? (const u32 *)(s + 44) : (const u32 *)node_call(s, 0, fn); }
 static inline void copy4(u32 *a, const u32 *b) { u32 x = b[0], y = b[1], z = b[2], w = b[3]; a[0] = x; a[1] = y; a[2] = z; a[3] = w; }
 static void sphere_put(u32 s, u32 from) {
@@ -218,6 +218,7 @@ static void enqueue(u32 s, u32 id, u32 node) {
     W32(r, 12) = ((W32(s, 252) - W32(s, 248)) / 4 - 1 & 0xffff) | (*(u16 *)(s + 288) & 0x1ff) << 16 | (W32(s, 272) & 63) << 25 | (W32(r, 12) & 0x80000000); W32(r, 4) = node; W32(r, 0) = W32(s, 236);
     u32 e = W32(l, 4); *(u32 *)e = r; W32(l, 4) = e + 4;
 }
+u32 n_enqueue(u32 vis, u32 node) { u32 s = vis ? vis - 4 : 0; enqueue(s, B8(s, 308), node); return 0; }       /* 436f58: a shape that is always opaque and in view */
 u32 n_collect(u32 vis, u32 node) {                                                                 /* 434750: a shape in view goes to the list of things to draw */
     u32 s = vis - 4, old = W32(s, 44), one = W32(node, 52); if (tiny(s, (float *)(node + 20))) return 0;
     if (old) { if (!visible(s, node + 20)) return 0; W32(s, 44) = old; if (one && visit(vis, one, *(u32 **)(vis + 24))) return 0; } else if (!one) return 0;

@@ -106,3 +106,16 @@
   folder of the program, so files are opened by the game's thread. Checked: a piece of music decoded on the PC is found again in the recording from
   PPSSPP, both channels at the same place (correlation 0.7 to 0.9, the other channel is mixed in). PSP: 7,697 blocks (89 s) mixed by the Media Engine,
   84 pieces of streams loaded, none too late. Heard so far: music, surroundings, banks loaded; effects of weapons and speech not tested by hand yet.
+* Sound output through the SRC channel: the usual channels are mixed once more in the kernel. Kernel share 9.5 -> 3.2 %.
+* Picture switches: two within one vblank left the buffer on screen that the GE got next (tearing). Now at most one per vblank, as in the other ports.
+  It happened in 195 of 1,650 switches in PPSSPP, in 8 of 3,067 on the PSP. `novsync.txt`: only count.
+* Lights (3cba10): the scene has 145, each at the end of a chain of matrices, all worked out in every picture; about 30 are ever asked for. Now worked out
+  when asked for: 30,450 -> 2,406 in the test run.
+* Runs (3cbeb0, `R_RUN`): the game's finished list of a picture is walked in C; shapes that follow each other with one matrix go to the Media Engine as one
+  record, three words each. 234,313 shapes in 62,986 runs in a PSP run. `norun.txt`: off.
+* Numbers of double precision: the PS2 library's software routines replaced by those of the PSP compiler. Compared with 4,000 random pairs each (DBLTEST): add,
+  subtract, compare, to and from integers the same; multiply 16 and divide 5 differences, those looked at in the last bit of denormal numbers. The two conversions from
+  and to single precision are not in that test.
+* What the last three gain on the PSP: nothing measurable. Over 900 draws 13.2 fps before, 13.2 after; 200 draws 20.5 and 20.5. Same build with and without runs:
+  13.0 and 13.0. The time is spread over hundreds of functions and 59 % of it is waiting for memory; single passes are too small a share.
+* Known fault: small black dots and cracks in the sky of the menu.

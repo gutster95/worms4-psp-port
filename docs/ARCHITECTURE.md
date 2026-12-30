@@ -40,7 +40,7 @@ with `LIVEMASK=1`).
 * `gfx.c`: replaces the PS2 graphics driver (VU1/GIF) with GE lists. Vertices are converted once and kept; sets the game
   does not call fixed are checked at sample points every picture and completely every 16th picture.
 * `me.c`: runs on the Media Engine: reads the records `gfx.c` writes during a picture, leaves out what is not in view, writes the GE commands; between
-  records it mixes sound. PPSSPP, `nome.txt`: the main CPU does both. Rules: it writes only to its own memory, uncached; it never reads behind a record.
+  records it mixes sound. PPSSPP, `nome.txt`: the main CPU does both. Shapes that follow each other with one matrix are one record (`R_RUN`). Rules: it writes only to its own memory, uncached; it never reads behind a record.
 * Sound: the game keeps its own library (Sensaura CODA) as translated code. `sal.c` stands in for the library's driver on the I/O processor: it takes the lists of
   commands (RPC 0x12347), keeps files, buffers and voices, loads banks and stream pieces in a thread and answers with the status the library expects. The
   answer to a list that was not waited for is delivered at the next call of the audio manager (`sal_deliver`); at once, the library would loop for ever.

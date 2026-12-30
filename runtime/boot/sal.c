@@ -49,10 +49,11 @@ static int loader(SceSize n, void *a) {
     return 0;
 }
 static int player(SceSize n, void *a) {
-    int ch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, SND_N, PSP_AUDIO_FORMAT_STEREO), engine = me_on; u32 at = 0; say("sound: channel %d, mixed by the %s\n", ch, engine ? "Media Engine" : "main CPU");
+    /* the output that goes to the hardware as it is: the usual channels are mixed once more in the kernel, 7 % of the CPU */
+    int ch = sceAudioSRCChReserve(SND_N, 44100, 2), plain = ch < 0; if (plain) ch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, SND_N, PSP_AUDIO_FORMAT_STEREO); int engine = me_on; u32 at = 0; say("sound: output %x, mixed by the %s\n", ch, engine ? "Media Engine" : "main CPU");
     for (;;) { SND->want = at + SND_BLOCKS - 1; sync_out(); u32 t = sceKernelGetSystemTimeLow();
         while (SND->done == at) { if (!engine) { snd_poll(); continue; } if (!me_on) sceKernelExitDeleteThread(0); sceKernelDelayThread(500); if (sceKernelGetSystemTimeLow() - t > 2000000) { say("sound: no block from the Media Engine\n"); sceKernelExitDeleteThread(0); } }
-        sceAudioOutputBlocking(ch, PSP_AUDIO_VOLUME_MAX, (void *)SND->out[at % SND_BLOCKS]); if (rec >= 0) sceIoWrite(rec, (void *)SND->out[at % SND_BLOCKS], SND_N * 4); at++; }
+        if (plain) sceAudioOutputBlocking(ch, PSP_AUDIO_VOLUME_MAX, (void *)SND->out[at % SND_BLOCKS]); else sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, (void *)SND->out[at % SND_BLOCKS]); if (rec >= 0) sceIoWrite(rec, (void *)SND->out[at % SND_BLOCKS], SND_N * 4); at++; }
     return 0;
 }
 void snd_start(void) {

@@ -148,12 +148,44 @@ static int n_strncmp(const char *a, const char *b, u32 n) { return strncmp(a, b,
 static char *n_strcpy(char *d, const char *s) { return strcpy(d, s); }
 static int n_memcmp(const void *a, const void *b, u32 n) { return memcmp(a, b, n); }
 static void *n_memchr(const void *a, int v, u32 n) { return memchr(a, v, n); }
-static const struct { u32 a; void *to; } direct[] = { {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset},
+/* 550f70: the compiler's 64 bit multiplication, 600 times a picture. The upper halves of 64 bit registers live in the context, valid while the tag
+   is the lower half (set_v0); $26 points to the pointer to it. */
+static inline Ctx *ctx_now(void) { Ctx **k; asm volatile("move %0, $26" : "=r"(k)); return *k; }
+static inline u64 arg64(Ctx *c, int r, u32 v) { return (u64)(c->tag[r] == v ? c->hi[r] : (u32)((s32)v >> 31)) << 32 | v; }
+static inline u32 ret64(Ctx *c, u64 v) { c->hi[2] = v >> 32; return c->tag[2] = (u32)v; }
+static u32 n_muldi3(u32 a, u32 b) { Ctx *c = ctx_now(); return ret64(c, arg64(c, 4, a) * arg64(c, 5, b)); }
+/* The same for numbers of double precision, which the PS2 has no hardware for either: its library unpacks them into 64 bit registers, thousands of
+   cycles for each. Here the PSP compiler's own library does it, in 32 bit registers. DBLTEST: compares both with random numbers. */
+typedef union { u64 u; double d; } Dbl;
+#define DBL2(name, op) static u32 name(u32 a, u32 b) { Ctx *c = ctx_now(); Dbl x = {.u = arg64(c, 4, a)}, y = {.u = arg64(c, 5, b)}, r; r.d = x.d op y.d; return ret64(c, r.u); }
+DBL2(n_dadd, +) DBL2(n_dsub, -) DBL2(n_dmul, *) DBL2(n_ddiv, /)
+static s32 n_dcmp(u32 a, u32 b) { Ctx *c = ctx_now(); Dbl x = {.u = arg64(c, 4, a)}, y = {.u = arg64(c, 5, b)}; return x.d == y.d ? 0 : x.d < y.d ? -1 : 1; }
+static u32 n_dint(s32 a) { Ctx *c = ctx_now(); Dbl r = {.d = a}; return ret64(c, r.u); }
+static s32 n_intd(u32 a) { Ctx *c = ctx_now(); Dbl x = {.u = arg64(c, 4, a)}; u32 e = x.u >> 52 & 2047; if (e >= 1054) return e == 2047 && (x.u << 12) ? 0 : x.u >> 63 ? (s32)0x80000000 : 0x7fffffff; return (s32)x.d; }
+static float n_floatd(u32 a) { Ctx *c = ctx_now(); Dbl x = {.u = arg64(c, 4, a)}; return (float)x.d; }
+static u32 n_dfloat(float f) { Ctx *c = ctx_now(); Dbl r = {.d = f}; return ret64(c, r.u); }
+#ifdef DBLTEST
+#define DOUBLES
+extern u32 hot_addr(u32 a);
+void dbl_test(void) {
+    static const struct { u32 fn; void *to; const char *n; int one; } t[] = {{0x551ef8, n_dadd, "add", 0}, {0x551f50, n_dsub, "sub", 0}, {0x551fb8, n_dmul, "mul", 0}, {0x552260, n_ddiv, "div", 0}, {0x5524e0, n_dcmp, "cmp", 2}, {0x552530, n_dint, "from int", 1}, {0x5525e8, n_intd, "to int", 2}, {0x550f70, n_muldi3, "mul 64", 3}};
+    extern u32 node_call(u32, u32, u32); u32 seed = 12345; Ctx *c = ctx_now();
+#define RND() (seed = seed * 1664525 + 1013904223, seed >> 3 ^ seed << 11)
+    for (int k = 0; k < 8; k++) { u32 bad = 0, last = 0; for (int i = 0; i < 4000; i++) {
+        u64 v[2]; for (int j = 0; j < 2; j++) { u32 e = i < 2000 ? 1000 + RND() % 50 : 400 + RND() % 1200, lo = RND() % 4 ? RND() : 0; v[j] = t[k].one == 3 ? (u64)RND() << 32 | RND() : (u64)((RND() & 0x800fffff) | e << 20) << 32 | lo; } if (i % 50 == 0) v[1] = v[0]; if (i % 97 == 0) v[0] = 0; if (t[k].one == 1) v[0] = (u64)(s64)(s32)(RND() >> RND() % 31);
+        u64 r[2]; for (int j = 0; j < 2; j++) { c->hi[4] = v[0] >> 32; c->tag[4] = v[0]; c->hi[5] = v[1] >> 32; c->tag[5] = v[1]; u32 x = node_call((u32)v[0], (u32)v[1], j ? (u32)t[k].to : hot_addr(t[k].fn)); r[j] = t[k].one == 2 ? x : (u64)(c->tag[2] == x ? c->hi[2] : (u32)((s32)x >> 31)) << 32 | x; }
+        if (r[0] != r[1] && bad++ < 3) say("DBL %s %08x%08x %08x%08x: original %08x%08x, C %08x%08x\n", t[k].n, (unsigned)(v[0] >> 32), (unsigned)v[0], (unsigned)(v[1] >> 32), (unsigned)v[1], (unsigned)(r[0] >> 32), (unsigned)r[0], (unsigned)(r[1] >> 32), (unsigned)r[1]); last = i; }
+        say("DBL %s: %u of %u differ\n", t[k].n, (unsigned)bad, (unsigned)last + 1); }
+}
+#else
+#define DOUBLES {0x550f70, n_muldi3}, {0x551ef8, n_dadd}, {0x551f50, n_dsub}, {0x551fb8, n_dmul}, {0x552260, n_ddiv}, {0x5524e0, n_dcmp}, {0x552530, n_dint}, {0x5525e8, n_intd}, {0x552750, n_floatd}, {0x553198, n_dfloat},
+#endif
+static const struct { u32 a; void *to; } direct[] = { DOUBLES {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset},
     {0x47c758, sal_deliver}, {0x4bf5f0, d_open}, {0x4bf678, d_close}, {0x4beaa8, d_read}, {0x4bf6f0, d_seek}, {0x4bf7f0, d_tell} };   /* the sound library's file access */
 /* fast.c, entered like the C library; "slow.txt" can leave them out */
-extern void n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void);
+extern void n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void);
 static const struct { u32 a; void *to; } quick[] = { {0x1df4f0, n_ray}, {0x473dd0, n_mapat}, {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds}, {0x1c6230, n_height}, {0x1c6800, n_parabola}, {0x3cabc0, n_shape},
-    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect} };
+    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x3cbeb0, n_direct} };
 /* Observers: run before the original function, which then continues normally (its first two instructions must not branch). */
 static void o_alloc(Frame *f, Ctx *c) {                        /* 4f4080: allocate(size, alignment, ...) */
     if (f->r[5] > 0x10000 || f->r[4] > 0x1000000) { say("strange allocation: size %x alignment %x\n", (unsigned)f->r[4], (unsigned)f->r[5]); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }

@@ -342,7 +342,7 @@ static void rec_add(const Kept *k, u32 type, float sx, float sy, float sz) {
     if (rec_n >= 16 || k->changes > 3) { rec_n = 17; return; } Strip *b = rec + rec_n++; b->v = k->v; b->n = k->n; b->type = type; rec_scale[0] = sx; rec_scale[1] = sy; rec_scale[2] = sz;
     for (int i = 0; i < 3; i++) { b->c[i] = (k->lo[i] + k->hi[i]) * 0.5f; b->e[i] = k->hi[i] - b->c[i]; } b->c[3] = 1; b->e[3] = 0;
 }
-extern u32 node_call(u32 a, u32 b, u32 fn), hot_addr(u32 a);
+extern u32 node_call(u32 a, u32 b, u32 fn), node_call3(u32 a, u32 b, u32 c, u32 fn), hot_addr(u32 a);
 #define W32(a, o) (*(u32 *)((a) + (o)))
 #define B8(a, o) (*(u8 *)((a) + (o)))
 u32 n_shape(u32 vis, u32 shape) {                              /* 3cabc0(visitor, shape) */
@@ -366,6 +366,78 @@ u32 n_shape(u32 vis, u32 shape) {                              /* 3cabc0(visitor
     n_draw += k->count; n_hit += k->count; n_fastdraw += k->count; if (!head(k->pad, model, k->scale[0], k->scale[1], k->scale[2], G32(0x6f6d00))) return 0;
     u32 *p = record(R_STRIPS, W_STRIPS, O_DRAW * k->count); if (p) { p[1] = (u32)(strips + k->first); p[2] = k->count; }
     return 0;
+}
+/* 3cba10(visitor, node): the lights of the scene, 145 in a map, each at the end of a chain of matrices. The original multiplies all the chains out in every
+   picture and leaves the result in each light (+48). Only about 30 are ever asked for (3cd238 with the mark 189 of the visitor), so the camera and
+   the map are noted here, and the chain is worked out when a light shines for the first time in a picture. nolights.txt: all at once, as in the original. */
+static inline u32 map_after(u32 n) { u32 r = W32(n, 12), p; if (r) { while (W32(r, 8)) r = W32(r, 8); return r; } p = W32(n, 4); while (n == W32(p, 12)) { n = p; p = W32(p, 4); } return W32(n, 12) != p ? p : n; }
+#define NLT 512
+int lights_all; static u32 n_lights_in, n_lights_out, lt_node, lt_call; static float lt_view[16]; static struct { u32 light, key, call; } lt[NLT];
+static u32 lt_slot(u32 l) { u32 h = (l >> 4 ^ l >> 13) & (NLT - 1); while (lt[h].light && lt[h].light != l) h = (h + 1) & (NLT - 1); return h; }
+static void light_store(u32 l, u32 x) {                        /* matrix of the light (map entry x) into camera space */
+    static u32 h_chain; if (!h_chain) h_chain = hot_addr(0x472508); u32 at = x; node_call(lt_node, (u32)&at, h_chain); const float *m = (const float *)(x + 36), *v = lt_view; float *o = (float *)(l + 48); n_lights_out++;
+    for (int a = 0; a < 4; a++) for (int k = 0; k < 4; k++) o[a * 4 + k] = m[a * 3] * v[k] + m[a * 3 + 1] * v[4 + k] + m[a * 3 + 2] * v[8 + k] + (a == 3 ? v[12 + k] : 0);
+}
+u32 n_lights(u32 s, u32 node) {
+    static u32 h_light, seen_node, seen_n, seen_head, seen_pic, plain; if (!h_light) h_light = hot_addr(0x3cd238);
+    u32 n = W32(node, 28), head = W32(node, 24), x; if (!n) return 0; const u32 *tbl = *(u32 **)(s + 28); memcpy(lt_view, (void *)node_call(s, 0, W32(W32(s, 0), 60)), 64); lt_node = node; lt_call++; n_lights_in += n;
+    if (node != seen_node || n != seen_n || head != seen_head || frame_no - seen_pic > 15) {
+        seen_node = node; seen_n = n; seen_head = head; seen_pic = frame_no; plain = !lights_all && n < NLT * 3 / 4; if (plain) memset(lt, 0, sizeof lt); x = W32(head, 8);
+        for (u32 i = 0; i < n && plain; i++) { u32 l = W32(x, 20); if (tbl[*(u16 *)(l + 6)] != h_light || !B8(l, 148)) plain = 0; else { u32 h = lt_slot(l); lt[h].light = l; lt[h].key = W32(x, 16); } if (i + 1 < n) x = map_after(x); }
+        if (!plain) memset(lt, 0, sizeof lt);
+    }
+    if (!plain) {
+        float v[16] __attribute__((aligned(16))), o[16] __attribute__((aligned(16))); memcpy(v, lt_view, 64); B8(s, 188) = 1; *(u16 *)(s + 186) = 0; B8(s, 189) = 0; x = W32(head, 8);
+        for (u32 i = 0; i < n; i++) {
+            u32 at = x, l = W32(x, 20); node_call(node, (u32)&at, hot_addr(0x472508)); const float *m = (const float *)(x + 36); n_lights_out++;
+            for (int a = 0; a < 4; a++) for (int k = 0; k < 4; k++) o[a * 4 + k] = m[a * 3] * v[k] + m[a * 3 + 1] * v[4 + k] + m[a * 3 + 2] * v[8 + k] + (a == 3 ? v[12 + k] : 0);
+            node_call(s, (u32)o, W32(W32(s, 0), 64)); node_call(s + 4, l, tbl[*(u16 *)(l + 6)]); if (i + 1 < n) x = map_after(x);
+        }
+        node_call(s, (u32)v, W32(W32(s, 0), 64));
+    }
+    B8(s, 189) = 0; B8(s, 188) = 0; return 0;
+}
+u32 n_light(u32 vis, u32 l) {                                  /* 3cd238: a light; with the mark 188 it notes its matrix, with 189 too it shines */
+    static u32 h_set; if (!h_set) h_set = hot_addr(0x3d4890); u32 s = vis ? vis - 4 : 0; if (!B8(s, 188)) return 0; const float *d = (const float *)(l + 160), *m = (const float *)(l + 48); float o[4] __attribute__((aligned(16)));
+    if (B8(l, 148)) {
+        if (!B8(s, 189)) { memcpy((void *)(l + 48), (void *)node_call(s, 0, W32(W32(s, 0), 60)), 64); return 0; }
+        u32 h = lt_slot(l); if (lt[h].light && lt[h].call != lt_call) {     /* not yet worked out: its entry in the map, ordered by key and light */
+            u32 e = W32(lt_node, 24), t = W32(e, 4), key = lt[h].key; lt[h].call = lt_call; while (t) { u32 k = W32(t, 16), a = W32(t, 20); if (k == key && a == l) break; t = k < key || (k == key && a < l) ? W32(t, 12) : W32(t, 8); } if (t) light_store(l, t); }
+        for (int k = 0; k < 3; k++) o[k] = d[0] * m[k] + d[1] * m[4 + k] + d[2] * m[8 + k];
+    } else for (int k = 0; k < 3; k++) o[k] = d[k];
+    float q = -1 / sqrtf(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]); for (int k = 0; k < 3; k++) o[k] *= q; o[3] = 0; node_call3((u32)o, l + 124, l + 136, h_set); return 0;
+}
+/* 3cbeb0(visitor, group): the finished list of the picture: matrices, lights and shapes in the order they are drawn. Shapes that follow each other and
+   whose geometry is known go to the Media Engine as one record (R_RUN), three words each; it culls them and writes the commands. The order stays as it
+   was. Every shape still goes the long way each 8th picture (n_shape), which looks for changes. norun.txt: off. */
+#define NRUN 256
+static u32 run[NRUN][3], run_n, run_strips, run_lit, n_runs, n_run_shapes, n_run_not; static const Geo *run_geo; int run_off;
+static struct { u32 a, pic, list; const u32 *state; } mats[512];
+static void run_end(void) {
+    if (!run_n) return; u32 n = run_n, *p = record(R_RUN, W_RUN + n * 3, 24 + n * 2 + run_strips * O_DRAW); run_n = 0; if (!p) { run_strips = 0; return; }
+    float *f = (float *)p; p[1] = light_of(run_lit); p[2] = n; for (int i = 0; i < 3; i++) f[3 + i] = run_geo->scale[i]; for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) f[6 + i * 3 + k] = model[i * 4 + k]; memcpy(p + W_RUN, run, n * 12);
+    n_draw += run_strips; n_hit += run_strips; n_fastdraw += run_strips; n_runs++; n_run_shapes += n; run_strips = 0; same_matrix = 0;
+}
+static int run_add(u32 shape, const u32 *tbl, u32 h_mat, u32 h_geo) {
+    u32 a = W32(shape, 56), g = W32(shape, 52); if (!a || !g) return 0;
+    u32 h = (a >> 4 ^ a >> 13) & 511; if (mats[h].a != a || mats[h].pic != frame_no + 1) {      /* a material: looked at once a picture */
+        if (tbl[*(u16 *)(a + 6)] != h_mat) return 0; u32 tl = W32(a, 32), tx = tl && W32(tl, 24) ? W32(tl, 64) : 0; if (!tl || *(s16 *)(a + 228) != *(u16 *)(W32(a, 28) + 28) || (tx && W32(tx, 20))) return 0;
+        if (tx) W32(a, 220) = 147; mats[h].a = a; mats[h].pic = frame_no + 1; mats[h].state = (const u32 *)(a + 128); mats[h].list = state_of(mats[h].state); same_matrix = 0;
+    }
+    const u32 *st = mats[h].state, *w = (const u32 *)g; u32 i = (g >> 4 ^ g >> 12) & (NGEO - 1), lit = (st[6] & 2) | alpha_used(st); const Geo *k = 0; for (int t = 0; t < 4; t++, i = (i + 1) & (NGEO - 1)) if (geos[i].key[0] == g && geos[i].lit == lit) { k = geos + i; break; }
+    if (!k || !k->count || !((frame_no + i) & 7) || frame_no - k->made > 8 || !(B8(g, 11) & 1) || tbl[*(u16 *)(g + 6)] != h_geo) return 0;
+    if ((w[16] ^ k->key[1]) | (w[17] ^ k->key[2]) | (w[18] ^ k->key[3]) | (w[19] ^ k->key[4]) | (w[20] ^ k->key[5]) | (w[21] ^ k->key[6]) | (w[23] ^ k->key[7])) return 0;
+    if (run_n && (run_n == NRUN || run_lit != k->pad || (run_geo != k && memcmp(run_geo->scale, k->scale, 12)))) run_end(); run_geo = k; run_lit = k->pad;
+    u32 *e = run[run_n++]; e[0] = mats[h].list; e[1] = (u32)(strips + k->first); e[2] = k->count; run_strips += k->count; state = st; return 1;
+}
+u32 n_direct(u32 vis, u32 node) {
+    static u32 h_shape, h_mat, h_geo; if (!h_geo) { h_shape = hot_addr(0x3cabc0); h_mat = hot_addr(0x3cddb0); h_geo = hot_addr(0x3cd0d8); }
+    u32 s = vis ? vis - 4 : 0, list = W32(node, 20), n = W32(list, 24), r = 0, use = !run_off && geos && in_frame && !W32(s, 132); const u32 *q = (const u32 *)(list + 64), *tbl = *(u32 **)(vis + 24); B8(s, 164) = 1;
+    for (u32 i = 0; i < n; i++) {
+        u32 c = q[i], h = tbl[*(u16 *)(c + 6)]; if (h == h_shape && use && run_add(c, tbl, h_mat, h_geo)) continue;
+        n_run_not += h == h_shape; run_end(); r = node_call(vis, c, h); if ((s32)r < 0) break; r = 0;
+    }
+    run_end(); B8(s, 164) = 0; return r;
 }
 extern u32 orig_addr(u32 a);
 u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primitive, first, count, saved list) */
@@ -466,7 +538,13 @@ static void prof_start(void) {                                 /* only when prof
     u32 *p = sceKernelGetBlockHeadAddr(prof_block); memset(p, 0, PROF_BYTES); prof_from = frame_no; emu_prof = p;
 }
 static void prof_end(void) { if (!emu_prof) return; extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/profile.raw", home); u32 *p = emu_prof; emu_prof = 0; SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); u32 n = frame_no - prof_from; sceIoWrite(o, &n, 4); sceIoWrite(o, p, PROF_BYTES); sceIoClose(o); }
+#ifdef DBLTEST
+extern void dbl_test(void);
+#endif
 void gx_begin(Frame *f, Ctx *c) {
+#ifdef DBLTEST
+    { static int once; if (!once++) dbl_test(); }
+#endif
     if (!started) { started = 1; for (int i = 0; i < 2; i++) { lists[i] = gx_alloc(LIST_BYTES); pools[i] = gx_alloc(POOL_BYTES); if (!lists[i] || !pools[i]) { say("no memory for the lists\n"); finish(); } streams[i] = gx_alloc(STREAM_BYTES); outs[i] = gx_alloc(OUT_BYTES); state_mem[i] = gx_alloc(STATE_BYTES); if (!streams[i] || !outs[i] || !state_mem[i]) { say("no memory for the records\n"); finish(); } }
         if (me_check) { check_mem = gx_alloc(OUT_BYTES); say("check of the Media Engine: %s\n", check_mem ? "on" : "no memory"); } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES + SKIN_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); geos = gx_alloc(NGEO * sizeof *geos); strips = gx_alloc(NSTRIP * sizeof *strips); if (!strips) geos = 0; geo_clear(); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
         sceGuInit(); sceGuSetCallback(GU_CALLBACK_FINISH, ge_done); sceGuStart(GU_DIRECT, lists[0]); sceGuDispBuffer(W, H, 0, 512); sceGuFinish(); sceGuSync(0, 0); sceGuDisplay(GU_TRUE); }
@@ -505,11 +583,19 @@ static void records_end(void) {
     }
     if (!ok) me_work(all, 0, 0, 0, &r); n_hidden += r.hidden; n_vert += r.verts; n_words += r.words;
 }
+/* A switch takes effect with the next vblank. Two of them before it would leave the third buffer on screen, the one the GE gets next:
+   so at most one switch per vblank. novsync.txt: only count, do not wait. */
+static u32 n_swaps, n_early; static int swap_vc = -1;
+static void present(void *fb) {
+    static int wait = -1; if (wait < 0) { SceUID o = sceIoOpen("novsync.txt", PSP_O_RDONLY, 0); wait = o < 0; if (o >= 0) sceIoClose(o); }
+    n_swaps++; if ((int)sceDisplayGetVcount() == swap_vc) { n_early++; if (wait) { u32 t = sceKernelGetSystemTimeLow(); sceDisplayWaitVblankStart(); idle_us += sceKernelGetSystemTimeLow() - t; } }
+    sceDisplaySetFrameBuf(fb, 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); swap_vc = sceDisplayGetVcount();
+}
 void gx_end(Frame *f, Ctx *c) {
     extern volatile int wd_stop; extern void report_hang(void);
     if (wd_stop == 1) { wd_stop = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending between two pictures\n"); report_hang(); sceDisplayWaitVblankStart(); finish(); }
     if (!in_frame) return; in_frame = 0; records_end(); fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
-    { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; fps_draw((frame_no - 1) % 3 * FB_SIZE); sceDisplaySetFrameBuf((void *)(0x04000000 + (frame_no - 1) % 3 * FB_SIZE), 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); }
+    { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; fps_draw((frame_no - 1) % 3 * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % 3 * FB_SIZE)); }
 #ifdef DRAWLOG
     draw_log_end();
 #endif
@@ -528,6 +614,9 @@ void gx_report(void) {
         say("kept in use: %u sets %u bytes; with normals %u, short places %u; same place twice %u (%u bytes), younger than 40 pictures %u (%u bytes)\n", (unsigned)n, (unsigned)by, (unsigned)lit, (unsigned)small, (unsigned)twin, (unsigned)twinb, (unsigned)young, (unsigned)youngb); }
 #endif
     { extern void snd_report(void); snd_report(); } say("pictures %u, textures converted %u, dropped draws %u, longest GE time %u us, free heap %u\n", (unsigned)frame_no, (unsigned)n_tex, (unsigned)n_drop, (unsigned)ge_max, (unsigned)sceKernelTotalFreeMemSize());
+    say("switches of the picture: %u, %u of them in the same vblank as the one before\n", (unsigned)n_swaps, (unsigned)n_early);
+    say("runs: %u with %u shapes, %u shapes one by one\n", (unsigned)n_runs, (unsigned)n_run_shapes, (unsigned)n_run_not);
+    say("lights: %u, %u of them worked out\n", (unsigned)n_lights_in, (unsigned)n_lights_out);
     say("shapes on the short way: %u draws, %u geometries on the long way, %u strips\n", (unsigned)n_fastdraw, (unsigned)n_slowgeo, (unsigned)n_strips); say("fast textures: %u made, %u bytes\n", (unsigned)n_fast, (unsigned)tex_fast_bytes); say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes, %u without a place, %u sweeps\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n, (unsigned)n_nokeep, (unsigned)n_sweeps);
     for (u32 i = frame_no > 20 ? frame_no - 20 : 0; i + 1 < frame_no; i++) say("  picture %u: %u us since the last one, busy %u us, GE %u us, %u draws, %u vertices\n", (unsigned)i, (unsigned)hist[i & 63].cpu, (unsigned)hist[i & 63].busy, (unsigned)hist[i & 63].ge, (unsigned)hist[i & 63].draws, (unsigned)hist[i & 63].verts);
 }

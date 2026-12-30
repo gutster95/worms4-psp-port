@@ -5,13 +5,15 @@
 #include <stdint.h>
 typedef uint32_t me_u32;
 typedef struct { float c[4], e[4]; const uint8_t *v; me_u32 n, type, pad; } Strip;       /* middle and half size of the box, vertices */
-enum { R_NOP, R_START, R_END, R_PROJ, R_HEAD, R_STRIPS, R_DRAW, R_BOXDRAW, R_FORGET, R_LAST };
+enum { R_NOP, R_START, R_END, R_PROJ, R_HEAD, R_STRIPS, R_DRAW, R_BOXDRAW, R_FORGET, R_LAST, R_RUN };
 /* first word: kind | length in words << 8
    START out | END | PROJ m[16] | HEAD state list, light list, u, v, scale[3], m[12] | STRIPS first, count
-   DRAW v, type, primitive << 16 | n, index | BOXDRAW the same, c[4], e[4] | FORGET: the strips have changed | LAST: end of the picture */
+   DRAW v, type, primitive << 16 | n, index | BOXDRAW the same, c[4], e[4] | RUN light list, count, scale[3], m[12], then for each shape: state list, first strip, count of strips
+   FORGET: strips or items have changed | LAST: end of the picture */
 #define W_START 2
 #define W_HEAD 20
 #define W_STRIPS 3
+#define W_RUN 18
 #define W_DRAW 5
 #define W_BOXDRAW 13
 /* most words of GE commands for a record */
