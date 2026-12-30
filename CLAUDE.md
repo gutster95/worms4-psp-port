@@ -30,7 +30,7 @@ for the PSP by a converter on the PC, 16:9.
 
 `seconds.txt` (run time of the watchdog) and `keys.txt` (scripted buttons: picture, button mask, length) lie next to the
 program: `build/host` for the PSP, `emu/ppsspp/memstick/PSP/GAME/W4_boot` for PPSSPP. `nofps.txt` hides the FPS counter,
-`slow.txt` leaves out the functions rewritten in C.
+`slow.txt` leaves out the functions rewritten in C (empty: all, else the addresses; `ab.sh` uses it to compare pictures).
 
 ## PSPLink
 Version 4.0.1 on both sides. Start `usbhostfs_pc` WITHOUT `-n` (daemon mode dies silently on Windows); `psp.sh` does this.

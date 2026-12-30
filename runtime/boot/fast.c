@@ -57,3 +57,64 @@ u32 fast_node(Frame *f, Ctx *c) {
     for (; q != e; q++) { u32 ch = *q; memset(io, 0, sizeof io); io[0] = vis; io[1] = ch; io[12] = f->r[28]; game_call((*(u32 **)(vis + 24))[*(u16 *)(ch + 6)], io); if ((s32)io[0] < 0) { r = io[0]; break; } }
     *(u32 *)(s + 56) = old; ++*(u32 *)(s + 48); return r;
 }
+
+/* ---------- the scene graph's small, hot functions. They are entered directly by the game's calls (quick[] in hooks.c). ---------- */
+extern u32 node_call(u32 a, u32 b, u32 fn);
+#define W32(a, o) (*(u32 *)((a) + (o)))
+#define B8(a, o) (*(u8 *)((a) + (o)))
+#define VT(s, o) W32(W32(s, 0), o)
+static inline u32 visit(u32 vis, u32 ch, const u32 *tbl) { return node_call(vis, ch, tbl[*(u16 *)(ch + 6)]); }
+/* 4ce820(out, matrix, sphere): sphere through a 4x4 matrix, radius by the longest axis */
+void n_sphere(float *o, const float *m, const float *s) {
+    float k, r = s[3]; asm volatile("lv.q C000, 0(%1)\n lv.q C010, 16(%1)\n lv.q C020, 32(%1)\n lv.q C030, 48(%1)\n ulv.q C100, 0(%2)\n vone.s S103\n vtfm4.q C110, E000, C100\n vdot.t S120, C000, C000\n vdot.t S121, C010, C010\n vdot.t S122, C020, C020\n"
+        " vmax.s S120, S120, S121\n vmax.s S120, S120, S122\n sv.s S110, 0(%3)\n sv.s S111, 4(%3)\n sv.s S112, 8(%3)\n mfv $8, S120\n mtc1 $8, %0" : "=f"(k) : "r"(m), "r"(s), "r"(o) : "$8", "memory");
+    float d = k - 1; if (!(d < 0.01f && d > -0.01f)) r = sqrtf(k) * r; o[3] = r;
+}
+/* 4ce980(out, a, b): the sphere around two spheres; a negative radius means empty */
+float *n_union(float *o, const float *a, const float *b) {
+    float ra = a[3], rb = b[3]; const float *q = 0; if (ra < 0) q = b; else if (rb < 0) q = a;
+    float ax = a[0], ay = a[1], az = a[2], dr = rb - ra, x = b[0] - ax, y = b[1] - ay, z = b[2] - az, d = x * x + y * y + z * z; if (!q && d <= dr * dr) q = 0 <= dr ? b : a;
+    if (q) { const u32 *u = (const u32 *)q; u32 *v = (u32 *)o, u0 = u[0], u1 = u[1], u2 = u[2], u3 = u[3]; v[0] = u0; v[1] = u1; v[2] = u2; v[3] = u3; return o; }
+    d = sqrtf(d); if (d > 1e-6f) { float t = (d + dr) / (d + d); ax += x * t; ay += y * t; az += z * t; } o[0] = ax; o[1] = ay; o[2] = az; o[3] = (d + ra + rb) * 0.5f; return o;
+}
+/* 4cf920(out, a, b): 3x3 product */
+void n_mul33(float *o, const float *a, const float *b) {
+    if (o == b || o == a) { for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) o[3 * i + k] = a[3 * i] * b[k] + a[3 * i + 1] * b[3 + k] + a[3 * i + 2] * b[6 + k]; return; }
+    float b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4], b5 = b[5], b6 = b[6], b7 = b[7], b8 = b[8];
+    for (int i = 0; i < 3; i++, a += 3, o += 3) { float x = a[0], y = a[1], z = a[2]; o[0] = x * b0 + y * b3 + z * b6; o[1] = x * b1 + y * b4 + z * b7; o[2] = x * b2 + y * b5 + z * b8; }
+}
+/* 433530(visitor, sphere): 0 outside the view, 1 cuts its border (+44 = 1), 2 inside (+44 = 0) */
+u32 n_visible(u32 s, const float *sp) {
+    if (sp[3] < 0) { W32(s, 44) = 0; return 2; }
+    float c[4]; n_sphere(c, *(float **)(s + 56), sp); float x = c[0], y = c[1], z = c[2], r = c[3]; const float *p = (const float *)s; u32 in = 1;
+#define SIDE(e) { float d = (e); if (fabsf(d) < r) in = 0; else if (d < 0) return 0; }
+    if (B8(s, 64)) { SIDE(p[37] - z) B8(s, 66) = in ^ 1; SIDE(z + p[41]) float a = p[20] * z, b = p[18] * x; SIDE(a - b) SIDE(a + b) a = p[28] * z; b = p[27] * y; SIDE(a - b) SIDE(a + b) }
+    else { z = -z; p += 18; for (int i = 0; i < 6; i++, p += 4) SIDE(x * p[0] + y * p[1] + z * p[2] + p[3]) }
+    W32(s, 44) = in ^ 1; return in + 1;
+}
+static u32 visible(u32 s, u32 sphere) { u32 fn = VT(s, 116); return fn == 0x433530 + D ? n_visible(s, (float *)sphere) : node_call(s, sphere, fn); }
+/* the list holds the children's number at +24, the children from +64 */
+static u32 children(u32 vis, u32 list) { u32 *q = (u32 *)(list + 64), *e = q + W32(list, 24); for (; q != e; q++) { u32 r = visit(vis, *q, *(u32 **)(vis + 24)); if ((s32)r < 0) return r; } return 0; }
+u32 n_group(u32 vis, u32 node) { return children(vis, W32(node, 20)); }                            /* 42caf8 */
+u32 n_culled(u32 vis, u32 node) {                                                                  /* 434108 */
+    u32 s = vis ? vis - 4 : 0, old = W32(s, 44); if (!old) return children(vis, W32(node, 44));
+    if (!visible(s, node + 20)) return 0; u32 r = children(vis, W32(node, 44)); W32(s, 44) = old; return r;
+}
+u32 n_matrix(u32 vis, u32 node) {                                                                  /* 434690: world matrix (+48) = parent * own (+112) */
+    u32 s = vis ? vis - 4 : 0; asm volatile("lv.q C000, 0(%0)\n lv.q C010, 16(%0)\n lv.q C020, 32(%0)\n lv.q C030, 48(%0)\n lv.q C100, 112(%1)\n lv.q C110, 128(%1)\n lv.q C120, 144(%1)\n lv.q C130, 160(%1)\n vzero.s S103\n vzero.s S113\n vzero.s S123\n vone.s S133\n"
+        " vtfm4.q C200, E000, C100\n vtfm4.q C210, E000, C110\n vtfm4.q C220, E000, C120\n vtfm4.q C230, E000, C130\n sv.q C200, 48(%1)\n sv.q C210, 64(%1)\n sv.q C220, 80(%1)\n sv.q C230, 96(%1)" : : "r"(W32(s, 56)), "r"(node) : "memory");
+    return n_culled(vis, node);
+}
+u32 n_switches(u32 vis, u32 node) {                                                                /* 434248: a node that can be hidden or can switch states off */
+    u32 s = vis ? vis - 4 : 0; if (B8(node, 11) & 4) return 0; u32 old = W32(s, 44); if (old && !visible(s, node + 20)) return 0;
+    u32 fl = B8(node, 11), a = B8(s, 67) != 0, b, one = W32(node, 48), r; if (fl & 32) B8(s, 67) = 0; b = B8(s, 68); if (fl & 64) B8(s, 68) = 0;
+    if (one) { W32(s, 24) = node; r = visit(vis, one, *(u32 **)(vis + 24)); } else r = children(vis, W32(node, 44));
+    B8(s, 68) = b; W32(s, 44) = old; B8(s, 67) = a; return r;
+}
+u32 n_bounds(u32 vis, u32 node) {                                                                  /* 42d850: sphere around all children */
+    u32 s = vis ? vis - 4 : 0; if (!W32(node, 40)) { node_call(s, node + 20, VT(s, 68)); return 0; }
+    float c[4]; u32 *w = (u32 *)c; const u32 *z = &G32(0x98dfc0); if (B8(s, 85)) z = (u32 *)node_call(s, 0, VT(s, 64)); for (int i = 0; i < 4; i++) w[i] = z[i];
+    u32 list = W32(node, 44), *q = (u32 *)(list + 64), *e = q + W32(list, 24); const u32 *tbl = *(u32 **)(s + 28);
+    for (; q != e; q++) { u32 r = visit(vis, *q, tbl); if ((s32)r < 0) return r; n_union(c, c, (float *)(s + 44)); }
+    for (int i = 0; i < 4; i++) ((u32 *)(node + 20))[i] = w[i]; node_call(s, (u32)c, VT(s, 68)); if (W32(s, 88) & 8) W32(node, 40) = 0; return 0;
+}

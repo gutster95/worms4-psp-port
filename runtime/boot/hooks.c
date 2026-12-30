@@ -93,7 +93,7 @@ static u32 h_di(Frame *f, Ctx *c) { return hw_di(); }
 static u32 h_ei(Frame *f, Ctx *c) { return hw_ei(); }
 static u32 h_vsync(Frame *f, Ctx *c) { hw_wait_vblank(); return hw_vblanks & 1; }
 u32 pad_read(Frame *, Ctx *), pad_state(Frame *, Ctx *), pad_mode(Frame *, Ctx *), pad_actuators(Frame *, Ctx *);
-void gx_set(Frame *, Ctx *); u32 gx_draw(Frame *, Ctx *), gx_model(Frame *, Ctx *), gx_shader(Frame *, Ctx *), gx_nolist(Frame *, Ctx *), gx_proj(Frame *, Ctx *), gx_particles(Frame *, Ctx *);
+void gx_set(Frame *, Ctx *); u32 gx_sprites(Frame *, Ctx *); u32 gx_draw(Frame *, Ctx *), gx_model(Frame *, Ctx *), gx_shader(Frame *, Ctx *), gx_nolist(Frame *, Ctx *), gx_proj(Frame *, Ctx *), gx_particles(Frame *, Ctx *);
 static const struct { u32 a; Hook h; } hooks[] = {
     {0x5380d0, pad_read}, {0x538150, pad_state}, {0x538238, h_zero}, {0x538290, pad_actuators}, {0x5383b8, pad_mode}, {0x5384f0, h_one}, {0x5385a8, h_one}, {0x538668, h_one}, {0x5388a8, h_one}, {0x538908, h_one},   /* pad library */
     {0x3d3298, gx_draw}, {0x3d4a58, gx_model}, {0x3d1c98, gx_shader}, {0x3ca338, gx_nolist}, {0x3ca118, gx_proj}, {0x3ce5f8, gx_particles},   /* the graphics driver (gfx.c) */
@@ -118,6 +118,9 @@ static char *n_strcpy(char *d, const char *s) { return strcpy(d, s); }
 static int n_memcmp(const void *a, const void *b, u32 n) { return memcmp(a, b, n); }
 static void *n_memchr(const void *a, int v, u32 n) { return memchr(a, v, n); }
 static const struct { u32 a; void *to; } direct[] = { {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset} };
+/* fast.c, entered like the C library; "slow.txt" can leave them out */
+extern void n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void);
+static const struct { u32 a; void *to; } quick[] = { {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds} };
 /* Observers: run before the original function, which then continues normally (its first two instructions must not branch). */
 static void o_alloc(Frame *f, Ctx *c) {                        /* 4f4080: allocate(size, alignment, ...) */
     if (f->r[5] > 0x10000 || f->r[4] > 0x1000000) { say("strange allocation: size %x alignment %x\n", (unsigned)f->r[4], (unsigned)f->r[5]); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }
@@ -189,11 +192,13 @@ static const struct { u32 a; void (*o)(Frame *, Ctx *); } observers[] = { {0x3d1
 /* The file "seed.txt" fixes the start value of the random numbers: the same scene in every run, for measurements. */
 static u32 seed;
 static void o_seed(Frame *f, Ctx *c) { static int n; if (n++ < 24) say("random numbers start at %08x, asked by %06x\n", (unsigned)f->r[4], (unsigned)(f->r[31] - D)); if (seed) f->r[4] = seed; }
-static const struct { u32 a; void (*o)(Frame *, Ctx *); } light[] = { {0x3be228, o_seed}, {0x3be358, o_seed}, {0x3be490, o_seed}, {0x559930, o_seed}, {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
+/* 4fc0a8 = lua_setgcthreshold(state, kbytes): the scripts' update passes 0, a complete garbage collection twice a picture. Every 16th does. */
+static void o_lua_gc(Frame *f, Ctx *c) { static u32 n; if (f->r[5] == 0 && (++n & 15)) f->r[5] = (*(u32 *)(*(u32 *)(f->r[4] + 16) + 48) >> 10) + 1; }
+static const struct { u32 a; void (*o)(Frame *, Ctx *); } light[] = { {0x4fc0a8, o_lua_gc}, {0x3be228, o_seed}, {0x3be358, o_seed}, {0x3be490, o_seed}, {0x559930, o_seed}, {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
 extern void hook_tramp(void), obs_tramp(void); extern int fixed_set;
 /* fast.c: rewritten hot functions; the file "slow.txt" leaves them out, for comparisons */
 extern u32 fast_tree(Frame *, Ctx *), fast_1f0478(Frame *, Ctx *), fast_1f05f0(Frame *, Ctx *), fast_1f3e10(Frame *, Ctx *), fast_1f3ed8(Frame *, Ctx *), fast_node(Frame *, Ctx *);
-static const struct { u32 a; u32 (*h)(Frame *, Ctx *); } fast[] = { {0x1efa38, fast_tree}, {0x1f0478, fast_1f0478}, {0x1f05f0, fast_1f05f0}, {0x1f3e10, fast_1f3e10}, {0x1f3ed8, fast_1f3ed8}, {0x4343c8, fast_node} };
+static const struct { u32 a; u32 (*h)(Frame *, Ctx *); } fast[] = { {0x1efa38, fast_tree}, {0x1f0478, fast_1f0478}, {0x1f05f0, fast_1f05f0}, {0x1f3e10, fast_1f3e10}, {0x1f3ed8, fast_1f3ed8}, {0x4343c8, fast_node}, {0x3cf848, gx_sprites} };
 #define NF (sizeof fast / sizeof *fast)
 u32 hook_call(Frame *f, Ctx *c, int i) {
     if (i >= 0x1000) { observers[i - 0x1000].o(f, c); return 0; }
@@ -232,8 +237,11 @@ void hooks_install(void) {
     for (unsigned i = 0; i < sizeof light / sizeof *light; i++) { PATCH(light[i].a); u32 back = (u32)(p + 6);
         *p++ = 0x3c190000 | back >> 16; *p++ = 0x37390000 | (back & 0xffff); AT(light[i].o); JUMP(obs_tramp); *p++ = 0; *p++ = w0; *p++ = w1; JUMP(t + 2); *p++ = 0; }
     { PATCH(0x3cc9f0); AT(&fixed_set); *p++ = 0xac200000; *p++ = w0; *p++ = w1; JUMP(t + 2); *p++ = 0; }       /* starts a vertex set: fixed_set = 0 */
-    SceUID slow = sceIoOpen("slow.txt", PSP_O_RDONLY, 0); if (slow >= 0) sceIoClose(slow);
-    for (unsigned k = 0, nh = sizeof hooks / sizeof *hooks; k < nh + (slow >= 0 ? 0 : NF); k++) {
+    char left[256] = {0}; SceUID slow = sceIoOpen("slow.txt", PSP_O_RDONLY, 0); if (slow >= 0) { sceIoRead(slow, left, sizeof left - 1); sceIoClose(slow); }    /* empty: all of fast[], else the addresses to leave out */
+    for (unsigned i = 0; i < sizeof quick / sizeof *quick && !(slow >= 0 && !left[0]); i++) { char h[12]; snprintf(h, sizeof h, "%x", (unsigned)quick[i].a); if (strstr(left, h) || strstr(left, "quick")) { say("left out: %s\n", h); continue; }
+        u32 *t = (u32 *)(quick[i].a + D); t[0] = 2u << 26 | ((u32)quick[i].to >> 2 & 0x3ffffff); t[1] = 0; }
+    for (unsigned k = 0, nh = sizeof hooks / sizeof *hooks; k < nh + (slow >= 0 && !left[0] ? 0 : NF); k++) {
+        if (k >= nh && left[0]) { char h[12]; snprintf(h, sizeof h, "%x", (unsigned)fast[k - nh].a); if (strstr(left, h)) { say("left out: %s\n", h); continue; } }
         PATCH(k < nh ? hooks[k].a : fast[k - nh].a); (void)w0; (void)w1; AT(k < nh ? hooks[k].h : fast[k - nh].h); JUMP(hook_tramp); *p++ = 0; }
     { SceUID o = sceIoOpen("timed.txt", PSP_O_RDONLY, 0); static char t[1024]; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }
         for (char *q = t; *q && ntm < NT;) { char *e; u32 a = strtoul(q, &e, 16); if (e == q) break; q = e; tm[ntm].a = a; u32 *w = (u32 *)(moved(a) + D); int j0 = w[0] >> 26 == 2, j1 = w[1] >> 26 == 2, k = j0 ? 2 : j1 ? 3 : 2; u32 o3[3] = {w[0], w[1], w[2]};

@@ -26,3 +26,9 @@
   taken out again.
 * The timing hooks patched `jalr zero` and the call of the instruction helper as well and crashed; both are left alone now.
   `promote.sh` refuses a build whose PPSSPP run did not end cleanly.
+* Sprites (`3cf848`) write GE vertices directly; states, lights and matrices are only set when they change; vertices the game
+  marks as fixed are compared every 8th picture only: 9.3 -> about 10 fps on the PSP.
+* The scripts' update forces a complete Lua garbage collection twice a picture (`lua_setgcthreshold(0)`). Now every 16th
+  call does it. Scene graph functions (matrix, view test, bounds, groups) in C: 10 -> 10.5 fps.
+* Skinned sets: each different point is computed once (12,086 -> 3,875 per picture in the same scene in PPSSPP).
+* `tools/run/ab.sh <addresses>` compares pictures of one build with and without functions rewritten in C.

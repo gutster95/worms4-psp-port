@@ -173,3 +173,18 @@ time_exit:
     lwc1 $f1, 28($sp)
     jr $31
     addiu $sp, $sp, 48
+/* u32 node_call(a0, a1, u32 fn): from C code that runs in place of a game function (gp still is the game's); only aligns the stack */
+    .globl node_call
+node_call:
+    addiu $sp, $sp, -32
+    sw $16, 16($sp)
+    sw $31, 20($sp)
+    move $16, $sp
+    li $2, -16
+    jalr $6
+    and $sp, $sp, $2
+    move $sp, $16
+    lw $31, 20($sp)
+    lw $16, 16($sp)
+    jr $31
+    addiu $sp, $sp, 32
