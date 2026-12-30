@@ -4,6 +4,9 @@ CFLAGS = -O2 -G0 -Wall
 ifdef TRACEC
 CFLAGS += -DTRACEC -fsanitize-coverage=trace-pc
 endif
+ifdef EXTRA
+CFLAGS += $(EXTRA)
+endif
 ifdef DRAWLOG
 CFLAGS += -DDRAWLOG
 endif

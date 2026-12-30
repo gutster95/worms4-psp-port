@@ -16,7 +16,8 @@
 #define FB_SIZE 0x44000
 #define LIST_BYTES (384 * 1024)
 #define POOL_BYTES (1024 * 1024)
-#define CACHE_BYTES (5 * 1024 * 1024)
+#define CACHE_BYTES (6656 * 1024)          /* vertices kept */
+#define SKIN_BYTES (768 * 1024)            /* packed skinned sets */
 static u32 *lists[2]; static u8 *pools[2]; static u32 pool_n, frame_no; static int in_frame, started;
 static float model[16], proj[16]; static u32 clear_colour = 0xff000000;
 static const u32 *state; static int nlights; static float ldir[3][3], lcol[3][3], lamb[3]; 
@@ -25,7 +26,7 @@ static struct { u32 cpu, ge, draws, verts, busy; } hist[64]; static u32 n_full; 
 static void ge_done(int id) { ge_us = sceKernelGetSystemTimeLow() - ge_start; if (ge_us > ge_max) ge_max = ge_us; }
 
 /* ---------- memory behind the game's own ---------- */
-#define ARENA (16 * 1024 * 1024)
+#define ARENA (18 * 1024 * 1024)
 typedef struct Blk { u32 size, used; struct Blk *next; u32 pad[13]; } Blk;       /* 64 bytes: blocks never share a cache line */
 static Blk *arena;
 static void *gx_alloc(u32 n) {
@@ -171,14 +172,48 @@ static void quads(int type, int size, int n, u8 *v) { /* four corners each, in s
 /* Vertices in the GE's format are converted once and kept. More than 99 % of what the game does not mark as fixed never changes
    either: such sets are compared at a few places every picture and completely every 16th picture (craters); a set that keeps
    changing is converted every time. */
-typedef struct { u32 pc, pt, pr, pn, fmt, first, n, sig, full; u8 *v; int changes; float lo[3], hi[3]; } Kept;
-#define NKEPT 2048
-static Kept *kept; static u8 *cache; static u32 cache_n, n_kept, n_hit, n_hidden, n_flush; static int cache_full;
+typedef struct { u32 pc, pt, pr, pn, fmt, first, n, sig, full; u8 *v; int changes; float lo[3], hi[3]; u32 used, born; } Kept;
+#define NKEPT 4096
+static Kept *kept; static u8 *cache; static u32 n_nokeep, skin_n, cache_n, n_kept, n_hit, n_hidden, n_flush; static int cache_full;
 /* checksum over everything */
+/* The memory for kept vertices: blocks with a header (64 bytes) that names their set. The search goes on where the last one ended. Nothing
+   free: sets not used for 120 pictures give their place away, then those not used for 10 (the GE may still read younger ones, and n_shape
+   reports a use only every 8th picture). One such search a picture is enough. */
+static Blk *kb, *rover; static u32 n_sweeps, full_at;
+#define SET pad[0]
+#define LOST pad[1]                                            /* picture in which the block was found without a set */
+static void sweep(u32 age) {
+    n_sweeps++; for (Blk *b = kb; b; b = b->next) { if (!b->used) continue; Kept *k = kept + b->SET;
+        if (k->v == (u8 *)(b + 1)) { if (frame_no - k->used > age) { k->v = 0; b->used = 0; } } else if (!b->LOST) b->LOST = frame_no; else if (frame_no - b->LOST > 2) b->used = 0; }
+}
+static u8 *place(u32 need, u32 set) {
+    need = (need + 63) & ~63u; if (!kb) { kb = rover = (Blk *)cache; kb->size = CACHE_BYTES - 64; kb->used = 0; kb->next = 0; } if (full_at == frame_no) return 0;
+    for (int pass = 0; pass < 3; pass++) {
+        if (pass) { sweep(pass == 1 ? 120 : 10); rover = kb; }
+        Blk *b = rover, *from = b; do {
+            if (!b->used) {
+                while (b->next && !b->next->used) { Blk *o = b->next; if (o == from) from = b; b->size += o->size + 64; b->next = o->next; }
+                if (b->size >= need) { if (b->size >= need + 256) { Blk *r = (Blk *)((u8 *)(b + 1) + need); r->size = b->size - need - 64; r->used = 0; r->next = b->next; b->next = r; b->size = need; } b->used = 1; b->SET = set; b->LOST = 0; rover = b->next ? b->next : kb; cache_n += need; return (u8 *)(b + 1); }
+            }
+            b = b->next ? b->next : kb;
+        } while (b != from);
+    }
+    full_at = frame_no; return 0;
+}
 static u32 whole(const u8 *p, u32 bytes) { u32 h = 0; if (!p) return 0; const u32 *q = (const u32 *)((u32)p & ~3u), *e = q + bytes / 4; for (; q + 3 < e; q += 4) h = (h ^ q[0] ^ q[1] << 7 ^ q[2] << 13 ^ q[3] << 19) * 0x01000193 + q[1]; for (; q < e; q++) h = (h ^ *q) * 0x01000193; return h; }
 static u32 pick(const u8 *p, u32 bytes) { u32 h = 0; if (!p || !bytes) return 0; bytes &= ~3u; for (int k = 0; k < 4; k++) h = (h ^ *(u32 *)((((u32)p + (u32)((u64)bytes * k / 4)) & ~3u))) * 0x01000193; return h; }
-typedef struct { const u8 *pc, *pt, *pr, *pn; int ct, cn, tt, tn, rt, rn, nt, nn, cs, ts, rs, ns, lit, sh, size, type; } Src;
+typedef struct { const u8 *pc, *pt, *pr, *pn; int ct, cn, tt, tn, rt, rn, nt, nn, cs, ts, rs, ns, lit, sh, size, type; int small; } Src;
+/* Alpha of the vertices matters only for the alpha test and for mixing by it. Without: 12 bytes instead of 16, colours in 16 bits. */
+static inline int alpha_used(const u32 *s) { return (s[2] & 1) || (s[4] >> 4 & 3) == 0; }
+static void build_small(const Src *q, u32 n, u16 *o) {
+    const u8 *pr = q->pr; const u16 *pc = (u16 *)q->pc; const u8 *pt = q->pt; int cs = q->cs / 2;
+    for (u32 i = 0; i < n; i++, o += 6, pc += cs, pt += q->ts, pr += q->rs) {
+        if (q->tn && q->tt == 2) { o[0] = ((u16 *)pt)[0] ^ 0x8000; o[1] = ((u16 *)pt)[1] ^ 0x8000; } else if (q->tn && q->tt == 4) { o[0] = (int)(((float *)pt)[0] * 4096) ^ 0x8000; o[1] = (int)(((float *)pt)[1] * 4096) ^ 0x8000; } else o[0] = o[1] = 0x8000;
+        o[2] = q->rn ? pr[0] >> 3 | pr[1] >> 2 << 5 | pr[2] >> 3 << 11 : 0xffff; o[3] = pc[0]; o[4] = pc[1]; o[5] = pc[2];
+    }
+}
 static void build(const Src *q, u32 n, u8 *o) {
+    if (q->small) { st_new += n; build_small(q, n, (u16 *)o); return; }
     st_new += n;
     const u8 *pc = q->pc, *pt = q->pt, *pr = q->pr, *pn = q->pn; int tt = q->tt, tn = q->tn, rt = q->rt, rn = q->rn, nt = q->nt, lit = q->lit, sh = q->sh;
     for (u32 i = 0; i < n; i++, o += q->size, pc += q->cs, pt += q->ts, pr += q->rs, pn += q->ns) {
@@ -232,8 +267,8 @@ static Skinned *skin_set(const Src *q, u32 n, const u32 *list) {
         if (e == 0xffff) { e = nu++; z.pad = e; v[e] = z; next[e] = hash[g]; hash[g] = e; } of[i] = e;
     }
     qsort(v, nu, sizeof *v, by_bones); for (u32 i = 0; i < nu; i++) place[v[i].pad] = i;
-    u32 need = ((nu * sizeof(SkinV) + 15) & ~15u) + ((n * 2 + 15) & ~15u); if (cache_n + need > CACHE_BYTES) { cache_full = 1; gx_free(v); gx_free(hash); return 0; }
-    *k = (Skinned){(u32)q->pc, (u32)q->pt, (u32)q->pn, n, sig, (u32)list, nu, (SkinV *)(cache + cache_n), 0}; k->ix = (u16 *)((u8 *)k->v + ((nu * sizeof(SkinV) + 15) & ~15u)); cache_n += need;
+    u32 need = ((nu * sizeof(SkinV) + 15) & ~15u) + ((n * 2 + 15) & ~15u); if (skin_n + need > SKIN_BYTES) { cache_full = 1; gx_free(v); gx_free(hash); return 0; }
+    *k = (Skinned){(u32)q->pc, (u32)q->pt, (u32)q->pn, n, sig, (u32)list, nu, (SkinV *)(cache + CACHE_BYTES + skin_n), 0}; k->ix = (u16 *)((u8 *)k->v + ((nu * sizeof(SkinV) + 15) & ~15u)); skin_n += need;
     memcpy(k->v, v, nu * sizeof *v); for (u32 i = 0; i < n; i++) k->ix[i] = place[of[i]]; gx_free(v); gx_free(hash);
     if (n_skins++ < 6) say("skinned set: %u points, %u different, %u bones\n", (unsigned)n, (unsigned)nu, (unsigned)nb); return k;
 }
@@ -255,11 +290,80 @@ static int hidden(const float *lo, const float *hi) {
     for (int k = 0; k < 2; k++) for (int s = -1; s <= 1; s += 2) { float d = m[3][3] + s * m[3][k]; for (int i = 0; i < 3; i++) { float t = m[i][3] + s * m[i][k]; d += t * c[i] + fabsf(t) * e[i]; } if (d < 0) return 1; }
     float d = m[3][3]; for (int i = 0; i < 3; i++) d += m[i][3] * c[i] + fabsf(m[i][3]) * e[i]; return d < 0;
 }
-#ifdef DRAWLOG                                                 /* make DRAWLOG=1, PPSSPP only: every draw of 90 pictures -> draws.raw, tools/analysis/draws.py */
-typedef struct { u32 pc, pr, n, prim, fixed, state, node, pad; float m[16]; } DrawLog; static DrawLog dl[2048]; static u32 dl_n, dl_pic;
-static void draw_log(u32 pc, u32 pr, u32 n, u32 prim, u32 ra) { if (dl_n >= 2048) return; DrawLog *d = dl + dl_n++; u32 h = 0; for (int i = 0; i < 18; i++) h = (h ^ state[i]) * 0x01000193; *d = (DrawLog){pc, pr, n, prim, fixed_set, h, ra, 0}; memcpy(d->m, model, 64); }
-static void draw_log_end(void) { if (dl_n > 300 && dl_pic < 90) { static SceUID o = -1; if (o < 0) { extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/draws.raw", home); o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); } sceIoWrite(o, &dl_n, 4); sceIoWrite(o, dl, dl_n * sizeof *dl); if (++dl_pic == 90) { sceIoClose(o); say("draw log written\n"); } } dl_n = 0; }
+#ifdef DRAWLOG                                                 /* make DRAWLOG=1: visits of nodes and draws -> tree.raw, tools/analysis/draws.py */
+typedef struct { u32 pc, pr, n, prim, fixed, state, node, pad; float m[16]; } DrawLog; static DrawLog dl[2048]; static u32 dl_n, dl_pic; Visit vl[6144]; u32 vl_n, vl_now;
+static void draw_log(u32 pc, u32 pr, u32 n, u32 prim, u32 ra) { if (dl_n >= 2048) return; DrawLog *d = dl + dl_n++; u32 h = 0; for (int i = 0; i < 18; i++) h = (h ^ state[i]) * 0x01000193; *d = (DrawLog){pc, pr, n, prim, fixed_set, h, ra, vl_now}; memcpy(d->m, model, 64); }
+/* tree.raw: two pictures one after the other out of 25, 12 in all: number of visits, visits, number of draws, draws */
+extern u32 orig_addr(u32 a);
+static void shape_kinds(void) {                                /* once: which kinds of materials and geometry do the shapes have? */
+    static struct { u32 a, b, l, n; } k[96]; u32 nk = 0;
+    for (u32 i = 0; i < vl_n; i++) { u32 a = orig_addr(vl[i].fn); if (a != 0x3cabc0 && a != 0x3cbf40) continue; const u32 *t = *(u32 **)(vl[i].vis + 24); u32 m = *(u32 *)(vl[i].node + 56), g = *(u32 *)(vl[i].node + 52);
+        u32 x = m ? orig_addr(t[*(u16 *)(m + 6)] - D) : 0, y = g ? orig_addr(t[*(u16 *)(g + 6)] - D) : 0, l = (a != 0x3cabc0) << 4 | (y == 0x3cc9f0 && *(u32 *)(g + 48) != 0), j = 0; while (j < nk && !(k[j].a == x && k[j].b == y && k[j].l == l)) j++; if (j == 96) continue; if (j == nk) { k[nk].a = x; k[nk].b = y; k[nk].l = l; k[nk++].n = 0; } k[j].n++; }
+    for (u32 j = 0; j < nk; j++) say("shape kind: material %06x geometry %06x list/bones %02x: %u\n", (unsigned)k[j].a, (unsigned)k[j].b, (unsigned)k[j].l, (unsigned)k[j].n);
+}
+static void draw_log_end(void) {
+    if (dl_n > 300 && dl_pic % 60 == 1) shape_kinds();
+    if (dl_n > 300 && dl_pic < 300) { if (dl_pic % 25 < 2) { static SceUID o = -1; if (o < 0) { extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/tree.raw", home); o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); }
+        sceIoWrite(o, &vl_n, 4); sceIoWrite(o, vl, vl_n * sizeof *vl); sceIoWrite(o, &dl_n, 4); sceIoWrite(o, dl, dl_n * sizeof *dl); if (dl_pic == 276) { sceIoClose(o); say("tree log written\n"); } } dl_pic++; }
+    dl_n = vl_n = vl_now = 0;
+}
 #endif
+/* The shapes nearly everything consists of: material 3cddb0 with geometry 3cd0d8, marked as fixed by the game. The way through the game's
+   functions ends in the same vertices and the same state every time; it is taken once, its result kept (Geo, Strip) and looked at
+   again every 8th picture, like the kept vertices themselves. */
+typedef struct { float c[4], e[4]; const u8 *v; u32 n, type, pad; } Strip;       /* middle and half size of the box, vertices */
+typedef struct { u32 key[8], lit, count, first, made; float scale[3]; u32 pad; } Geo;
+#define NGEO 1024
+#define NSTRIP 3072
+static Geo *geos; static Strip *strips; static u32 n_strips, n_fastdraw, n_slowgeo; static int planes_ok, rec_n = -1; static Strip rec[16]; static float rec_scale[3];
+static float planes[32] __attribute__((aligned(16))), wplane[4];
+static void geo_clear(void) { if (geos) memset(geos, 0, NGEO * sizeof *geos); n_strips = 0; }
+/* The four sides of the view in the space of the model, by columns: x, y, z, 1; then the absolute values */
+static void planes_make(void) {
+    float m[4][4]; for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) m[i][k] = model[i * 4] * proj[k] + model[i * 4 + 1] * proj[4 + k] + model[i * 4 + 2] * proj[8 + k] + (i == 3 ? proj[12 + k] : 0);
+    for (int i = 0; i < 4; i++) { float *p = planes + i * 4; p[0] = m[i][3] + m[i][0]; p[1] = m[i][3] - m[i][0]; p[2] = m[i][3] + m[i][1]; p[3] = m[i][3] - m[i][1]; for (int k = 0; k < 4; k++) p[16 + k] = i < 3 ? fabsf(p[k]) : 0; wplane[i] = m[i][3]; }
+    planes_ok = 1;
+}
+static int outside(const Strip *b) {
+    s32 r[4] __attribute__((aligned(16)));
+    asm volatile("lv.q C000, 0(%0)\n lv.q C010, 16(%0)\n lv.q C020, 32(%0)\n lv.q C030, 48(%0)\n lv.q C100, 64(%0)\n lv.q C110, 80(%0)\n lv.q C120, 96(%0)\n lv.q C130, 112(%0)\n lv.q C200, 0(%1)\n lv.q C210, 16(%1)\n"
+        " vtfm4.q C220, E000, C200\n vtfm4.q C230, E100, C210\n vadd.q C220, C220, C230\n sv.q C220, 0(%2)" : : "r"(planes), "r"(b), "r"(r) : "memory");
+    if ((r[0] | r[1] | r[2] | r[3]) < 0) return 1;
+    return wplane[3] + wplane[0] * b->c[0] + wplane[1] * b->c[1] + wplane[2] * b->c[2] + fabsf(wplane[0]) * b->e[0] + fabsf(wplane[1]) * b->e[1] + fabsf(wplane[2]) * b->e[2] < 0;
+}
+static void rec_add(const Kept *k, u32 type, float sx, float sy, float sz) {
+    if (rec_n >= 16 || k->changes > 3) { rec_n = 17; return; } Strip *b = rec + rec_n++; b->v = k->v; b->n = k->n; b->type = type; rec_scale[0] = sx; rec_scale[1] = sy; rec_scale[2] = sz;
+    for (int i = 0; i < 3; i++) { b->c[i] = (k->lo[i] + k->hi[i]) * 0.5f; b->e[i] = k->hi[i] - b->c[i]; } b->c[3] = 1; b->e[3] = 0;
+}
+extern u32 node_call(u32 a, u32 b, u32 fn), hot_addr(u32 a);
+#define W32(a, o) (*(u32 *)((a) + (o)))
+#define B8(a, o) (*(u8 *)((a) + (o)))
+u32 n_shape(u32 vis, u32 shape) {                              /* 3cabc0(visitor, shape) */
+    static u32 h_mat, h_geo; if (!h_mat) { h_mat = hot_addr(0x3cddb0); h_geo = hot_addr(0x3cd0d8); }
+    const u32 *tbl = *(u32 **)(vis + 24); u32 m = W32(shape, 56), g; G32(0x6f6d00) = 0;
+    if ((B8(shape, 11) & 16) || *(u8 *)(0x806ecc + D)) B8(vis, 7) |= 16; else B8(vis, 7) &= ~16;       /* the original also switches it in the GS */
+    if (m) {
+        u32 h = tbl[*(u16 *)(m + 6)], tl = h == h_mat ? W32(m, 32) : 0, tx = tl && W32(tl, 24) ? W32(tl, 64) : 0;
+        if (tl && *(s16 *)(m + 228) == *(u16 *)(W32(m, 28) + 28) && !(tx && W32(tx, 20))) { if (tx) W32(m, 220) = 147; state = (const u32 *)(m + 128); } else node_call(vis, m, h);
+    }
+    if (!(g = W32(shape, 52))) return 0; u32 h = tbl[*(u16 *)(g + 6)]; if (h != h_geo || !(B8(g, 11) & 1) || W32(vis - 4, 132) || !geos || !in_frame || !state) { node_call(vis, g, h); return 0; }
+    u32 i = (g >> 4 ^ g >> 12) & (NGEO - 1), lit = (state[6] & 2) | alpha_used(state), *w = (u32 *)g; Geo *k = 0; for (int t = 0; t < 4; t++, i = (i + 1) & (NGEO - 1)) { if (geos[i].key[0] == g && geos[i].lit == lit) { k = geos + i; break; } if (!k && !geos[i].key[0]) k = geos + i; }
+    if (!k) k = geos + ((i - 1) & (NGEO - 1));
+    const u32 key[8] = {g, w[16], w[17], w[18], w[19], w[20], w[21], w[23]}; u32 d = k->lit ^ lit; for (int a = 0; a < 8; a++) d |= key[a] ^ k->key[a];
+    if (d || !k->count || (!((frame_no + i) & 7) && k->made != frame_no) || frame_no - k->made > 8) {
+        n_slowgeo++; rec_n = 0; node_call(vis, g, h); int n = rec_n; rec_n = -1; if (n != (int)w[21] || !n || n > 16) { if (!d) k->count = 0; return 0; }
+        u32 first = !d && k->count == n ? k->first : n_strips; if (first == n_strips) { if (n_strips + n > NSTRIP) { geo_clear(); first = 0; } n_strips = first + n; }
+        memcpy(k->key, key, 32); k->lit = lit; k->count = n; k->first = first; k->made = frame_no; memcpy(k->scale, rec_scale, 12); memcpy(strips + first, rec, n * sizeof *rec); return 0;
+    }
+    if (!planes_ok) planes_make(); int first = 1;
+    for (const Strip *b = strips + k->first, *e = b + k->count; b != e; b++) {
+        n_draw++; n_hit++; n_fastdraw++; if (outside(b)) { n_hidden++; continue; } n_vert += b->n;
+        if (first) { first = 0; bind(state); lights(b->type & GU_NORMAL_8BIT ? 1 : 0); matrix(model, k->scale[0], k->scale[1], k->scale[2]); uv_offset(); }
+        sceGuDrawArray(GU_TRIANGLE_STRIP, b->type, b->n, 0, b->v);
+    }
+    return 0;
+}
+extern u32 orig_addr(u32 a);
 u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primitive, first, count, saved list) */
     u32 prim = f->r[4], first = f->r[5], n = f->r[6], fmt = G32(0x6f6d10); Src q = {(u8 *)G32(0x6f6d14), (u8 *)G32(0x6f6d18), (u8 *)G32(0x6f6d1c), (u8 *)G32(0x6f6d20)};
     q.ct = fmt >> 24 & 15; q.cn = fmt >> 28 & 15; q.tt = fmt >> 16 & 15; q.tn = fmt >> 20 & 15; q.rt = fmt >> 8 & 15; q.rn = fmt >> 12 & 15; q.nt = fmt & 15; q.nn = fmt >> 4 & 15;
@@ -267,39 +371,50 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
 #ifdef DRAWLOG
     draw_log((u32)q.pc + first * 65536, (u32)q.pr, n, prim, f->r[31] - D);
 #endif
-    q.lit = (state[6] & 2) && q.nn; q.sh = q.ct == 2; q.size = (q.lit ? 12 : 8) + (q.sh ? 8 : 12); int type = GU_TEXTURE_16BIT | GU_COLOR_8888 | (q.lit ? GU_NORMAL_8BIT : 0) | (q.sh ? GU_VERTEX_16BIT : GU_VERTEX_32BITF) | GU_TRANSFORM_3D;
+    q.lit = (state[6] & 2) && q.nn; q.sh = q.ct == 2; q.small = q.sh && !q.lit && prim < 4 && (!q.rn || q.rt == 1 || q.rn == 1) && !alpha_used(state); q.size = q.small ? 12 : (q.lit ? 12 : 8) + (q.sh ? 8 : 12); int type = GU_TEXTURE_16BIT | (q.small ? GU_COLOR_5650 : GU_COLOR_8888) | (q.lit ? GU_NORMAL_8BIT : 0) | (q.sh ? GU_VERTEX_16BIT : GU_VERTEX_32BITF) | GU_TRANSFORM_3D;
     q.cs = q.ct == 2 ? q.cn * 2 : q.ct == 4 ? q.cn * 4 : q.cn; q.ts = q.tt == 2 ? q.tn * 2 : q.tt == 4 ? q.tn * 4 : q.tn; q.rs = q.rt == 4 ? q.rn * 4 : q.rn; q.ns = q.nt == 4 ? q.nn * 4 : q.nn;
     q.pc += first * q.cs; q.pt += first * q.ts; q.pr += first * q.rs; q.pn += first * q.ns; if (q.rn == 1) q.rs = 0;
+    static const u32 none[4]; if (!q.tn) q.pt = (const u8 *)none; if (!q.rn) q.pr = (const u8 *)none; if (!q.nn) q.pn = (const u8 *)none;      /* not set by the game: what the last set left there must not get into the key */
     const u16 *index = 0; u8 *v = 0; float sx = 1, sy = 1, sz = 1; if (q.sh) { sx = GF(0x6f7340); sy = GF(0x6f7344); sz = GF(0x6f7348); }
     if (prim >= 5) {
         u32 set = f->r[16], ob = f->r[17]; static u32 said; if (q.ct != 4 || q.cn != 4) return 0; if (said < 6 && ++said) say("skin prim %u n %u uv %d*%d normals %d*%d\n", (unsigned)prim, (unsigned)n, q.tt, q.tn, q.nt, q.nn);
         const u32 *bl = *(u32 **)(set + (prim == 6 ? 96 : 92)); Skinned *k = skin_set(&q, n, bl); if (!(v = pool(24 * (k ? k->nu : n)))) return 0;
         if (k) { skin_packed(k, v, ob, bl); index = k->ix; } else skin(&q, n, v, ob, bl); type = GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D; prim = prim == 6 ? 3 : 2;
     } else if (kept && prim != 4 && (fixed_set || n > 12)) {
-        u32 h = ((u32)q.pc >> 2 ^ (u32)q.pr >> 5 ^ n * 31 ^ first) & (NKEPT - 1); Kept *k = kept + h; int t = 0;
-        while (t < 8 && k->v && !(k->pc == (u32)q.pc && k->pt == (u32)q.pt && k->pr == (u32)q.pr && k->pn == (u32)q.pn && k->n == n && k->fmt == (fmt ^ q.lit))) { h = (h + 1) & (NKEPT - 1); k = kept + h; t++; }
-        if (fixed_set && t < 8 && k->v && k->changes <= 3 && ((frame_no + h) & 7)) { n_hit++; v = k->v; if (hidden(k->lo, k->hi)) { n_hidden++; n_vert -= n; return 0; } goto live; }   /* marked as fixed by the game */
+        u32 h = ((u32)q.pc * 0x9e3779b1 ^ (u32)q.pr * 0x85ebca6b ^ n * 0xc2b2ae35) >> 20; Kept *k = 0; int t = 0; u32 h0 = h, hole = NKEPT, old = h;
+        for (; t < 8; t++, h = (h + 1) & (NKEPT - 1)) { Kept *e = kept + h; if (e->pc == (u32)q.pc && e->pt == (u32)q.pt && e->pr == (u32)q.pr && e->pn == (u32)q.pn && e->n == n && e->fmt == (fmt ^ q.lit ^ q.small << 2)) { k = e; break; } if (!e->v && hole == NKEPT) hole = h; if (e->used < kept[old].used) old = h; }
+        if (!k) { if (hole == NKEPT && frame_no - kept[old].used > 30) hole = old; if (hole < NKEPT) { h = hole; k = kept + h; t = 0; k->v = 0; k->changes = 0; k->born = 0; } else { h = h0; k = kept + h; t = 8; } }
+        if (t < 8) k->used = frame_no;
+        n_nokeep += t == 8;
+        if (fixed_set && t < 8 && k->v && k->changes <= 3 && rec_n < 0 && ((frame_no + h) & 7)) { n_hit++; v = k->v; if (rec_n >= 0) rec_add(k, type, sx, sy, sz); if (hidden(k->lo, k->hi)) { n_hidden++; n_vert -= n; return 0; } goto live; }   /* marked as fixed by the game */
         u32 sig = pick(q.pc, q.cs * n) + pick(q.pt, q.ts * n) * 3 + pick(q.pr, q.rs ? q.rs * n : 4) * 5 + pick(q.pn, q.ns * n) * 7;
         u32 full = 0; int look = !fixed_set && t < 8 && (!k->v || ((frame_no + h) & 15) == 0 || k->sig != sig);
         if (look) { full = whole(q.pc, q.cs * n) + whole(q.pt, q.ts * n) * 3 + whole(q.pr, q.rs ? q.rs * n : 4) * 5 + whole(q.pn, q.ns * n) * 7; if (k->v && k->full != full) sig ^= 0x55555555 & -(k->sig == sig); }
         if (t < 8 && k->v && k->changes > 3) { if (k->sig == sig && ++k->changes > 200) k->changes = 0; k->sig = sig; k->full = full; goto live; }
-        if (t < 8 && !(k->v && k->sig == sig)) { int ch = k->v ? k->changes + 1 : 0; u32 need = (q.size * n + 15) & ~15u; u8 *to = k->v;       /* new, or changed: then in a new place, the GE may still read the old one */
-            if (cache_n + need > CACHE_BYTES) { cache_full = 1; to = 0; } else { to = cache + cache_n; cache_n += need; }
-            if (to) { build(&q, n, to); n_kept++; *k = (Kept){(u32)q.pc, (u32)q.pt, (u32)q.pr, (u32)q.pn, fmt ^ q.lit, first, n, sig, full, to, ch}; for (int a = 0; a < 3; a++) { k->lo[a] = 1e30f; k->hi[a] = -1e30f; }
+        if (t < 8 && !(k->v && k->sig == sig)) { int ch = k->v ? k->changes + 1 : 0; u32 need = (q.size * n + 15) & ~15u; u8 *to;       /* new, or changed: then in a new place, the GE may still read the old one */
+            to = place(need, h);
+            
+#ifdef WHY
+            { static u32 c; if (n_draw > 900 && (frame_no % 50) < 2 && c < 700) { c++; say("NEW pic %u set %x %x %x %x n %u fmt %x fixed %d had %d changes %d born %d used %d place %d ra %x\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)fmt, fixed_set, k->v != 0, k->changes, (int)(frame_no - k->born), 0, to != 0, (unsigned)f->r[31]); } }
+#endif
+            if (to) { build(&q, n, to); n_kept++; *k = (Kept){(u32)q.pc, (u32)q.pt, (u32)q.pr, (u32)q.pn, fmt ^ q.lit ^ q.small << 2, first, n, sig, full, to, ch, {0}, {0}, frame_no, frame_no}; for (int a = 0; a < 3; a++) { k->lo[a] = 1e30f; k->hi[a] = -1e30f; }
                 const u8 *pc = q.pc; float sc[3] = {sx / 32768, sy / 32768, sz / 32768}; for (u32 i = 0; i < n; i++, pc += q.cs) for (int a = 0; a < 3; a++) { float z = q.sh ? ((s16 *)pc)[a] * sc[a] : ((float *)pc)[a]; if (z < k->lo[a]) k->lo[a] = z; if (z > k->hi[a]) k->hi[a] = z; } }
         } else n_hit++;
-        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (hidden(k->lo, k->hi)) { n_hidden++; n_vert -= n; return 0; } }
+        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set) rec_add(k, type, sx, sy, sz); if (hidden(k->lo, k->hi)) { n_hidden++; n_vert -= n; return 0; } }
     }
-    live: if (!v) { v = pool(q.size * n); if (!v) return 0; build(&q, n, v); }
+#ifdef WHY
+    static u32 why_n; if (!v && n_draw > 900 && (frame_no % 50) < 2 && why_n < 700) { why_n++; say("WHY pic %u set %x %x %x %x n %u prim %u fmt %x fixed %d small %d rec %d room %d\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)prim, (unsigned)fmt, fixed_set, q.small, rec_n, full_at == frame_no); }
+#endif
+    live:if (!v) { v = pool(q.size * n); if (!v) return 0; build(&q, n, v); }
     int lit = type & GU_NORMAL_8BIT ? (state[6] & 2) : 0; bind(state); lights(lit); matrix(model, sx, sy, sz);
     uv_offset();
     if (prim == 4) quads(type, q.size, n, v); else sceGuDrawArray(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type | (index ? GU_INDEX_16BIT : 0), n, index, v);
     return 0;
 }
-u32 gx_model(Frame *f, Ctx *c) { memcpy(model, (void *)f->r[4], 64); same_matrix = 0; return 0; }
+u32 gx_model(Frame *f, Ctx *c) { memcpy(model, (void *)f->r[4], 64); same_matrix = planes_ok = 0; return 0; }
 u32 gx_shader(Frame *f, Ctx *c) { state = (const u32 *)(f->r[31] - D == 0x3ce40c ? 0x816200 + D : f->r[4] + 128); return 0; }
 u32 gx_nolist(Frame *f, Ctx *c) { fixed_set = 1; return 0; }
-u32 gx_proj(Frame *f, Ctx *c) { memcpy(proj, (void *)f->r[5], 64); memcpy((void *)(f->r[4] + 8256), proj, 64); if (in_frame) sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj); return 0; }
+u32 gx_proj(Frame *f, Ctx *c) { memcpy(proj, (void *)f->r[5], 64); planes_ok = 0; memcpy((void *)(f->r[4] + 8256), proj, 64); if (in_frame) sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj); return 0; }
 void gx_light0(Frame *f, Ctx *c) { same_light = 0; nlights = 0; lamb[0] = lamb[1] = lamb[2] = 0; }
 void gx_light(Frame *f, Ctx *c) { const float *d = (float *)f->r[4], *k = (float *)f->r[5], *a = (float *)f->r[6]; if (nlights > 2) return; same_light = 0; for (int i = 0; i < 3; i++) { ldir[nlights][i] = d[i]; lcol[nlights][i] = k[i]; lamb[i] += a[i]; } nlights++; }
 void gx_clear(Frame *f, Ctx *c) { clear_colour = *(u8 *)(f->r[5]) | ((u8 *)f->r[5])[1] << 8 | ((u8 *)f->r[5])[2] << 16 | 0xff000000; }
@@ -350,11 +465,11 @@ static void prof_start(void) {                                 /* only when prof
 }
 static void prof_end(void) { if (!emu_prof) return; extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/profile.raw", home); u32 *p = emu_prof; emu_prof = 0; SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); u32 n = frame_no - prof_from; sceIoWrite(o, &n, 4); sceIoWrite(o, p, PROF_BYTES); sceIoClose(o); }
 void gx_begin(Frame *f, Ctx *c) {
-    if (!started) { started = 1; for (int i = 0; i < 2; i++) { lists[i] = gx_alloc(LIST_BYTES); pools[i] = gx_alloc(POOL_BYTES); if (!lists[i] || !pools[i]) { say("no memory for the lists\n"); finish(); } } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
+    if (!started) { started = 1; for (int i = 0; i < 2; i++) { lists[i] = gx_alloc(LIST_BYTES); pools[i] = gx_alloc(POOL_BYTES); if (!lists[i] || !pools[i]) { say("no memory for the lists\n"); finish(); } } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES + SKIN_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); geos = gx_alloc(NGEO * sizeof *geos); strips = gx_alloc(NSTRIP * sizeof *strips); if (!strips) geos = 0; geo_clear(); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
         sceGuInit(); sceGuSetCallback(GU_CALLBACK_FINISH, ge_done); sceGuStart(GU_DIRECT, lists[0]); sceGuDispBuffer(W, H, 0, 512); sceGuFinish(); sceGuSync(0, 0); sceGuDisplay(GU_TRUE); }
     { u32 g = G32(0x5b6e0c); if (g >= BASE && g < RAM_TOP + D) *(u8 *)(g + 119) |= 1; }      /* the game's own option "no sound"; many places read the bit directly */
     fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_light = same_matrix = tex_scaled = 0;
-    if (cache_full) { sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); memset(kept, 0, NKEPT * sizeof *kept); if (skins) memset(skins, 0, NSKIN * sizeof *skins); cache_n = 0; cache_full = 0; n_flush++; }
+    if (cache_full) { sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); if (skins) memset(skins, 0, NSKIN * sizeof *skins); skin_n = 0; cache_full = 0; n_flush++; }
     sceGuStart(GU_SEND, lists[frame_no & 1]); sceGuDrawBuffer(GU_PSM_5650, (void *)(frame_no % 3 * FB_SIZE), 512); sceGuDepthBuffer((void *)(3 * FB_SIZE), 512);
     sceGuOffset(2048 - W / 2, 2048 - H / 2); sceGuViewport(2048, 2048, W, H); sceGuDepthRange(65535, 0); sceGuScissor(0, 0, W, H); sceGuEnable(GU_SCISSOR_TEST); sceGuEnable(GU_CLIP_PLANES); sceGuEnable(GU_BLEND); sceGuEnable(GU_DITHER); { static const ScePspIMatrix4 dm = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}}; sceGuSetDither(&dm); } sceGuShadeModel(GU_SMOOTH);
     sceGuDisable(GU_CULL_FACE); sceGuDisable(GU_FOG); sceGuDisable(GU_LIGHTING); sceGuColorMaterial(GU_AMBIENT | GU_DIFFUSE); sceGuDepthMask(GU_FALSE); sceGuClearColor(clear_colour); sceGuClearDepth(0); sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
@@ -392,7 +507,13 @@ void gx_end(Frame *f, Ctx *c) {
 u32 gx_pictures(void) { return n_full; }
 void gx_report(void) {
     prof_end();
+#ifdef WHY
+    if (kept) { u32 n = 0, by = 0, lit = 0, small = 0, twin = 0, twinb = 0, young = 0, youngb = 0;
+        for (int i = 0; i < NKEPT; i++) { Kept *k = kept + i; if (!k->v || frame_no - k->used > 10) continue; u32 sh = (k->fmt >> 24 & 15) == 2, z = k->n * (sh ? 12 : 20); n++; by += z; lit += (k->fmt >> 4 & 15) != 0; small += sh; if (frame_no - k->born < 40) { young++; youngb += z; }
+            for (int a = 0; a < i; a++) { Kept *o = kept + a; if (!o->v || frame_no - o->used > 10 || o->n != k->n) continue; if (o->pc == k->pc) { twin++; twinb += z; break; } } }
+        say("kept in use: %u sets %u bytes; with normals %u, short places %u; same place twice %u (%u bytes), younger than 40 pictures %u (%u bytes)\n", (unsigned)n, (unsigned)by, (unsigned)lit, (unsigned)small, (unsigned)twin, (unsigned)twinb, (unsigned)young, (unsigned)youngb); }
+#endif
     say("pictures %u, textures converted %u, dropped draws %u, longest GE time %u us, free heap %u\n", (unsigned)frame_no, (unsigned)n_tex, (unsigned)n_drop, (unsigned)ge_max, (unsigned)sceKernelTotalFreeMemSize());
-    say("fast textures: %u made, %u bytes\n", (unsigned)n_fast, (unsigned)tex_fast_bytes); say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n);
+    say("shapes on the short way: %u draws, %u geometries on the long way, %u strips\n", (unsigned)n_fastdraw, (unsigned)n_slowgeo, (unsigned)n_strips); say("fast textures: %u made, %u bytes\n", (unsigned)n_fast, (unsigned)tex_fast_bytes); say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes, %u without a place, %u sweeps\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n, (unsigned)n_nokeep, (unsigned)n_sweeps);
     for (u32 i = frame_no > 20 ? frame_no - 20 : 0; i + 1 < frame_no; i++) say("  picture %u: %u us since the last one, busy %u us, GE %u us, %u draws, %u vertices\n", (unsigned)i, (unsigned)hist[i & 63].cpu, (unsigned)hist[i & 63].busy, (unsigned)hist[i & 63].ge, (unsigned)hist[i & 63].draws, (unsigned)hist[i & 63].verts);
 }

@@ -119,8 +119,9 @@ static int n_memcmp(const void *a, const void *b, u32 n) { return memcmp(a, b, n
 static void *n_memchr(const void *a, int v, u32 n) { return memchr(a, v, n); }
 static const struct { u32 a; void *to; } direct[] = { {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset} };
 /* fast.c, entered like the C library; "slow.txt" can leave them out */
-extern void n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void);
-static const struct { u32 a; void *to; } quick[] = { {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds}, {0x1c6230, n_height}, {0x1c6800, n_parabola} };
+extern void n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void);
+static const struct { u32 a; void *to; } quick[] = { {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds}, {0x1c6230, n_height}, {0x1c6800, n_parabola}, {0x3cabc0, n_shape},
+    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect} };
 /* Observers: run before the original function, which then continues normally (its first two instructions must not branch). */
 static void o_alloc(Frame *f, Ctx *c) {                        /* 4f4080: allocate(size, alignment, ...) */
     if (f->r[5] > 0x10000 || f->r[4] > 0x1000000) { say("strange allocation: size %x alignment %x\n", (unsigned)f->r[4], (unsigned)f->r[5]); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }
@@ -181,7 +182,8 @@ void gx_begin(Frame *, Ctx *), gx_end(Frame *, Ctx *), gx_light0(Frame *, Ctx *)
 static u32 gfx[8], kicks[16];
 static void o_g0(Frame *f, Ctx *c) { gfx_no = ++gfx[0]; gx_begin(f, c); } static void o_g1(Frame *f, Ctx *c) { gfx[1]++; } static void o_g2(Frame *f, Ctx *c) { gfx[2]++; }
 static void o_g3(Frame *f, Ctx *c) { kicks[gfx[3]++ & 15] = sceKernelGetSystemTimeLow(); } static void o_g4(Frame *f, Ctx *c) { gfx[4]++; } static void o_g5(Frame *f, Ctx *c) { gfx[5]++; if (0) say("object draw %u vertices of %.40s, ra %x\n", (unsigned)f->r[5], f->r[4] > BASE && !outside(f->r[4]) ? (char *)f->r[4] : "?", (unsigned)(f->r[31] - D)); }
-void gfx_report(void) { gx_report(); say("graphics: begin list %u, end list %u, state %u, kick %u, texture %u, draw %u; ms between kicks:", (unsigned)gfx[0], (unsigned)gfx[1], (unsigned)gfx[2], (unsigned)gfx[3], (unsigned)gfx[4], (unsigned)gfx[5]);
+extern u32 tiny_hist[8], tiny_n;
+void gfx_report(void) { gx_report(); say("left out as too small: %u; radius in pixels, up to 1 2 4 8 16 32 64, more:", (unsigned)tiny_n); for (int i = 0; i < 8; i++) say(" %u", (unsigned)tiny_hist[i]); say("\n"); say("graphics: begin list %u, end list %u, state %u, kick %u, texture %u, draw %u; ms between kicks:", (unsigned)gfx[0], (unsigned)gfx[1], (unsigned)gfx[2], (unsigned)gfx[3], (unsigned)gfx[4], (unsigned)gfx[5]);
     for (u32 i = gfx[3] > 15 ? gfx[3] - 15 : 1; i < gfx[3]; i++) say(" %u", (unsigned)(kicks[i & 15] - kicks[(i - 1) & 15]) / 1000); say("\n"); }
 static void o_hud(Frame *f, Ctx *c) { static int n; u32 h = f->r[19], a = *(u32 *)(h + 204); u32 *v = outside(a) ? 0 : *(u32 **)a; if (n++ < 5 || !v || !v[10]) { say("object hud %08x vtable %08x: +200 %08x +204 %08x vtable %08x entry %08x\n", (unsigned)h, (unsigned)*(u32 *)h, (unsigned)*(u32 *)(h + 200), (unsigned)a, (unsigned)v, v && (u32)v > BASE ? (unsigned)v[10] : 0); for (int i = 0; i < 64; i++) say("%s%08x", i % 8 ? " " : "\nobject ", (unsigned)((u32 *)h)[i]); say("\n"); } }
 static void o_worm(Frame *f, Ctx *c) { u8 *w = (u8 *)f->r[2]; say("object worm %u at %08x:", (unsigned)f->r[19], (unsigned)w); if (!outside((u32)w)) for (int i = 288; i < 308; i++) say(" %02x", w[i]); say("\n"); }
@@ -215,6 +217,8 @@ u32 hook_call(Frame *f, Ctx *c, int i) {
 static u32 moved(u32 a) { const u32 *h = (u32 *)HOT; for (u32 i = 0; i < h[0]; i++) if (h[1 + 3 * i] == a + D) return h[2 + 3 * i] - D; return a; }
 static u32 moved_end(u32 a, u32 b) { const u32 *h = (u32 *)HOT; for (u32 i = 0; i < h[0]; i++) if (h[1 + 3 * i] == a + D) return h[3 + 3 * i] - D; return b; }
 static u32 original(u32 a) { const u32 *h = (u32 *)HOT; for (u32 i = 0; i < h[0]; i++) if (a + D >= h[2 + 3 * i] && a + D < h[3 + 3 * i]) return h[1 + 3 * i] - D; return a; }
+u32 orig_addr(u32 a) { return original(a); }
+u32 hot_addr(u32 a) { return moved(a) + D; }
 /* Stop watches for whole functions with everything they call: "timed.txt" holds their addresses. Once a second: milliseconds and calls
    per picture; the call chain of one of them after the other. */
 #define NT 400
@@ -231,6 +235,7 @@ void time_report(u32 pictures) {
     static u32 turn; if (!ntm) return; say("times:"); if (ntm == NT) say(" (list full)"); for (u32 i = 0; i < ntm; i++) { u32 v = tm[i].us / pictures; if (v < 20) { tm[i].us = tm[i].n = 0; continue; } say(" %06x %u.%02u ms (%u)", (unsigned)tm[i].a, (unsigned)v / 1000, (unsigned)v % 1000 / 10, (unsigned)(tm[i].n / pictures)); tm[i].us = tm[i].n = 0; } say("\n"); tm_chain = turn++ % ntm;
 }
 void hooks_install(void) {
+    { extern void fast_init(void); fast_init(); }
     { SceUID o = sceIoOpen("seed.txt", PSP_O_RDONLY, 0); char t[12] = {0}; unsigned v = 0; if (o >= 0) { sceIoRead(o, t, 11); sceIoClose(o); sscanf(t, "%u", &v); seed = v; } }
     for (unsigned i = 0; i < sizeof direct / sizeof *direct; i++) { u32 *t = (u32 *)(direct[i].a + D); t[0] = 2u << 26 | ((u32)direct[i].to >> 2 & 0x3ffffff); t[1] = 0; }
     u32 *p = (u32 *)HOOK_CODE;

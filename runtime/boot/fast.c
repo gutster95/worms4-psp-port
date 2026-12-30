@@ -46,6 +46,9 @@ u32 fast_1f3e10(Frame *f, Ctx *c) { normals(f->r[4]); return 0; }
 u32 fast_1f3ed8(Frame *f, Ctx *c) { u32 t = f->r[4]; tree_mark(t, 0); tests(f, t, 0x1e4700, 0); return 0; }
 
 /* ---------- scene graph: 4343c8(visitor, node), a node with its own 4x3 matrix ---------- */
+#ifdef DRAWLOG
+static u32 visit(u32 vis, u32 ch, const u32 *tbl);
+#endif
 u32 fast_node(Frame *f, Ctx *c) {
     n_nodes++;
     u32 vis = f->r[4], ob = f->r[5]; u32 s = vis ? vis - 4 : 0; float m[16] __attribute__((aligned(16))); const float *a = (float *)(ob + 20), *p = *(float **)(s + 56);
@@ -54,7 +57,11 @@ u32 fast_node(Frame *f, Ctx *c) {
     if (io[0] == 0x5b2bf0 + D) { const float *z = (float *)(ob + 72); m[0] = z[0]; m[1] = m[2] = 0; m[4] = 0; m[5] = z[1]; m[6] = 0; m[8] = m[9] = 0; m[10] = z[2]; }
     u32 old = *(u32 *)(s + 56), r = 0; *(u32 *)(s + 56) = (u32)m; ++*(u32 *)(s + 48);
     u32 list = *(u32 *)(*(u32 *)(s + 24) + 44); u32 *q = (u32 *)(list + 64), *e = q + *(u32 *)(list + 24);
-    for (; q != e; q++) { u32 ch = *q; memset(io, 0, sizeof io); io[0] = vis; io[1] = ch; io[12] = f->r[28]; game_call((*(u32 **)(vis + 24))[*(u16 *)(ch + 6)], io); if ((s32)io[0] < 0) { r = io[0]; break; } }
+    for (; q != e; q++) { u32 ch = *q;
+#ifdef DRAWLOG
+        r = visit(vis, ch, *(u32 **)(vis + 24)); if ((s32)r < 0) break; r = 0; continue;
+#endif
+        memset(io, 0, sizeof io); io[0] = vis; io[1] = ch; io[12] = f->r[28]; game_call((*(u32 **)(vis + 24))[*(u16 *)(ch + 6)], io); if ((s32)io[0] < 0) { r = io[0]; break; } }
     *(u32 *)(s + 56) = old; ++*(u32 *)(s + 48); return r;
 }
 
@@ -63,7 +70,13 @@ extern u32 node_call(u32 a, u32 b, u32 fn);
 #define W32(a, o) (*(u32 *)((a) + (o)))
 #define B8(a, o) (*(u8 *)((a) + (o)))
 #define VT(s, o) W32(W32(s, 0), o)
+#ifdef DRAWLOG
+static u32 visit_in(u32 vis, u32 ch, u32 fn) { u32 up = vl_now; if (vl_n < 6144) { vl[vl_n] = (Visit){vis, ch, fn - D, up, 0, sceKernelGetSystemTimeLow(), 0, 0}; vl_now = ++vl_n; } return up; }
+static void visit_out(u32 up, u32 i) { if (i) { vl[i - 1].t1 = sceKernelGetSystemTimeLow(); vl[i - 1].end = vl_n; } vl_now = up; }
+static u32 visit(u32 vis, u32 ch, const u32 *tbl) { u32 fn = tbl[*(u16 *)(ch + 6)], up = visit_in(vis, ch, fn), i = vl_now == up ? 0 : vl_now, r = node_call(vis, ch, fn); visit_out(up, i); return r; }
+#else
 static inline u32 visit(u32 vis, u32 ch, const u32 *tbl) { return node_call(vis, ch, tbl[*(u16 *)(ch + 6)]); }
+#endif
 /* 4ce820(out, matrix, sphere): sphere through a 4x4 matrix, radius by the longest axis */
 void n_sphere(float *o, const float *m, const float *s) {
     float k, r = s[3]; asm volatile("lv.q C000, 0(%1)\n lv.q C010, 16(%1)\n lv.q C020, 32(%1)\n lv.q C030, 48(%1)\n ulv.q C100, 0(%2)\n vone.s S103\n vtfm4.q C110, E000, C100\n vdot.t S120, C000, C000\n vdot.t S121, C010, C010\n vdot.t S122, C020, C020\n"
@@ -83,14 +96,27 @@ void n_mul33(float *o, const float *a, const float *b) {
     float b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4], b5 = b[5], b6 = b[6], b7 = b[7], b8 = b[8];
     for (int i = 0; i < 3; i++, a += 3, o += 3) { float x = a[0], y = a[1], z = a[2]; o[0] = x * b0 + y * b3 + z * b6; o[1] = x * b1 + y * b4 + z * b7; o[2] = x * b2 + y * b5 + z * b8; }
 }
+/* Things that would be only a few pixels large are left out (a cut, the original draws them): radius in pixels below tiny_px.
+   Only the view with perspective; an empty sphere or a radius of 0 (emitters) never counts as small. tiny.txt sets another limit, 0 = off. */
+float tiny_px = 4; u32 tiny_hist[8], tiny_n;
 /* 433530(visitor, sphere): 0 outside the view, 1 cuts its border (+44 = 1), 2 inside (+44 = 0) */
 u32 n_visible(u32 s, const float *sp) {
     if (sp[3] < 0) { W32(s, 44) = 0; return 2; }
     float c[4]; n_sphere(c, *(float **)(s + 56), sp); float x = c[0], y = c[1], z = c[2], r = c[3]; const float *p = (const float *)s; u32 in = 1;
 #define SIDE(e) { float d = (e); if (fabsf(d) < r) in = 0; else if (d < 0) return 0; }
-    if (B8(s, 64)) { SIDE(p[37] - z) B8(s, 66) = in ^ 1; SIDE(z + p[41]) float a = p[20] * z, b = p[18] * x; SIDE(a - b) SIDE(a + b) a = p[28] * z; b = p[27] * y; SIDE(a - b) SIDE(a + b) }
+    if (B8(s, 64)) { SIDE(p[37] - z) B8(s, 66) = in ^ 1; SIDE(z + p[41]) float a = p[20] * z, b = p[18] * x; SIDE(a - b) SIDE(a + b) a = p[28] * z; b = p[27] * y; SIDE(a - b) SIDE(a + b)
+        float w = tiny_px * p[20] * z; if (r > 0 && fabsf(z) > r && r * r * p[18] * p[18] * 57600.0f < w * w) { tiny_n++; return 0; } }
     else { z = -z; p += 18; for (int i = 0; i < 6; i++, p += 4) SIDE(x * p[0] + y * p[1] + z * p[2] + p[3]) }
     W32(s, 44) = in ^ 1; return in + 1;
+}
+static inline int tiny(u32 s, const float *sp) {
+    float r = sp[3]; if (!(r > 0) || !B8(s, 64)) return 0;
+    const float *m = *(float **)(s + 56), *p = (const float *)s; float z = fabsf(m[2] * sp[0] + m[6] * sp[1] + m[10] * sp[2] + m[14]); if (z <= r) return 0;
+    float k = m[0] * m[0] + m[1] * m[1] + m[2] * m[2], px2 = r * r * k * p[18] * p[18] * 57600.0f, d = p[20] * p[20] * z * z;       /* 240 pixels = the edge of the view */
+#ifdef WHY
+    { int i = 0; float l = 1; while (i < 7 && px2 > l * d) { i++; l *= 4; } tiny_hist[i]++; }
+#endif
+    if (px2 < tiny_px * tiny_px * d) { tiny_n++; return 1; } return 0;
 }
 static u32 visible(u32 s, u32 sphere) { u32 fn = VT(s, 116); return fn == 0x433530 + D ? n_visible(s, (float *)sphere) : node_call(s, sphere, fn); }
 /* the list holds the children's number at +24, the children from +64 */
@@ -117,6 +143,55 @@ u32 n_bounds(u32 vis, u32 node) {                                               
     u32 list = W32(node, 44), *q = (u32 *)(list + 64), *e = q + W32(list, 24); const u32 *tbl = *(u32 **)(s + 28);
     for (; q != e; q++) { u32 r = visit(vis, *q, tbl); if ((s32)r < 0) return r; n_union(c, c, (float *)(s + 44)); }
     for (int i = 0; i < 4; i++) ((u32 *)(node + 20))[i] = w[i]; node_call(s, (u32)c, VT(s, 68)); if (W32(s, 88) & 8) W32(node, 40) = 0; return 0;
+}
+
+/* The visitor's own sphere (+44) and the box around it (+60): 42e350 returns the sphere, 42e358 sets both */
+extern u32 node_call3(u32 a, u32 b, u32 c, u32 fn), hot_addr(u32 a);
+static u32 h_get, h_put, h_angles, h_queue;
+void fast_init(void) { { char t[8] = {0}; SceUID o = sceIoOpen("tiny.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); tiny_px = 0; for (char *c = t; *c >= '0' && *c <= '9'; c++) tiny_px = tiny_px * 10 + (*c - '0'); } } h_get = hot_addr(0x42e350); h_put = hot_addr(0x42e358); h_angles = hot_addr(0x42beb0); h_queue = hot_addr(0x4339b8); }
+static inline const u32 *sphere_get(u32 s) { u32 fn = VT(s, 64); return fn == h_get ? (const u32 *)(s + 44) : (const u32 *)node_call(s, 0, fn); }
+static inline void copy4(u32 *a, const u32 *b) { u32 x = b[0], y = b[1], z = b[2], w = b[3]; a[0] = x; a[1] = y; a[2] = z; a[3] = w; }
+static void sphere_put(u32 s, u32 from) {
+    u32 fn = VT(s, 68); if (fn != h_put) { node_call(s, from, fn); return; }
+    copy4((u32 *)(s + 44), (const u32 *)from); const float *c = (const float *)(s + 44); float *b = (float *)(s + 60), r = c[3];
+    if (r < 0) { memcpy(b, (void *)(0x989c08 + D), 24); return; } float x = c[0], y = c[1], z = c[2]; b[0] = x - r; b[1] = y - r; b[2] = z - r; b[3] = x + r; b[4] = y + r; b[5] = z + r;
+}
+static inline u32 base_visit(u32 vis, u32 node, u32 cls) { return node_call(vis, node, (*(u32 **)(vis + 24))[W32(cls, 32) & 0x3ff]); }     /* as a node of the class cls */
+u32 n_bshape(u32 vis, u32 node) {                                                                  /* 42d9f8: sphere of a node with a matrix */
+    u32 s = vis - 4, st = W32(node, 40), one;
+    if (!st || st == 2) {
+        u8 old = B8(s, 85); sphere_put(s, node + 20); if (st) B8(s, 85) = 1; else if (!old) return 0;
+        W32(node, 40) = 1; u32 r = base_visit(vis, node, W32(node_call(node, 0, VT(node, 20)), 20)); W32(node, 40) = 0; if (st) B8(s, 85) = old; return r;
+    }
+    if (!(one = W32(node, 48))) return n_bounds(vis, node);
+    W32(s, 24) = node; visit(vis, one, *(u32 **)(vis + 24)); copy4((u32 *)(node + 20), sphere_get(s)); if (W32(s, 88) & 8) W32(node, 40) = 0; return 0;
+}
+u32 n_bone(u32 vis, u32 node) {                                                                    /* 42dba8: sphere of a node with one child */
+    u32 s = vis - 4, one = W32(node, 52); if (!W32(node, 40)) { if (B8(s, 85)) copy4((u32 *)(node + 20), sphere_get(s)); sphere_put(s, node + 20); return 0; }
+    sphere_put(s, 0x98dfc0 + D); if (one) visit(vis, one, *(u32 **)(vis + 24)); copy4((u32 *)(node + 20), sphere_get(s)); if (W32(s, 88) & 2) W32(node, 40) = 0; return 0;
+}
+/* Matrix nodes: the 3x3 part (+20) from angles (+84), order (+108) and scale (+72), the place (+56) from +96; bit 1 of +11: has changed */
+static void pose_end(u32 node) {
+    float *m = (float *)(node + 20); const float *k = (const float *)(node + 72); for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) m[3 * i + j] *= k[i];
+    u32 x = W32(node, 96), y = W32(node, 100), z = W32(node, 104); W32(node, 56) = x; W32(node, 60) = y; W32(node, 64) = z;
+}
+#define ANGLES(a, order, m) node_call3(a, order, (u32)(m), h_angles)
+u32 n_pose(u32 vis, u32 node) {                                                                    /* 42ceb8 */
+    if (B8(node, 11) & 2) { B8(node, 11) &= 0xfd; ANGLES(node + 84, W32(node, 108), node + 20); pose_end(node); }
+    return base_visit(vis, node, G32(0x5b2b14));
+}
+u32 n_pose3(u32 vis, u32 node) {                                                                   /* 42c458: with two more rotations */
+    if (B8(node, 11) & 2) { float a[9], b[9], c[9], t[9]; B8(node, 11) &= 0xfd; ANGLES(node + 84, W32(node, 108), a); ANGLES(node + 124, 0, b); ANGLES(node + 112, 0, c); n_mul33(t, b, a); n_mul33((float *)(node + 20), t, c); pose_end(node); }
+    return base_visit(vis, node, G32(0x5b2b14));
+}
+u32 n_inner(u32 vis, u32 node) {                                                                   /* 436f10: children of the node being visited */
+    u32 s = vis - 4, old = W32(s, 172), at = W32(vis, 20), r = 0; W32(s, 172) = node; if (at) r = children(vis, W32(at, 44)); W32(s, 172) = old; return r;
+}
+u32 n_collect(u32 vis, u32 node) {                                                                 /* 434750: a shape in view goes to the list of things to draw */
+    u32 s = vis - 4, old = W32(s, 44), one = W32(node, 52); if (tiny(s, (float *)(node + 20))) return 0;
+    if (old) { if (!visible(s, node + 20)) return 0; W32(s, 44) = old; if (one && visit(vis, one, *(u32 **)(vis + 24))) return 0; } else if (!one) return 0;
+    u32 id = (W32(node, 60) & 6) == 2 ? B8(s, 309) : B8(s, 308), mat = W32(node, 56); if (mat) visit(vis, mat, *(u32 **)(vis + 24)); else *(u16 *)(s + 236) = *(u16 *)(s + 238) = 0;
+    node_call3(s, id, node, h_queue); return 0;
 }
 
 /* ---------- height field of the land ---------- */

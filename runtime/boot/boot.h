@@ -21,4 +21,8 @@ void kernel_main_thread(Ctx *c);
 int hw_add(int dmac, u32 cause, u32 fn, u32 arg, u32 gp), hw_enable(int dmac, u32 cause, int on), hw_di(void), hw_ei(void);
 void hw_remove(int i), hw_start(void), hw_wait_vblank(void); extern volatile u32 hw_vblanks;
 static inline void set_v0(Frame *f, Ctx *c, u32 v) { f->r[2] = c->tag[2] = v; c->hi[2] = (s32)v >> 31; }
+#ifdef DRAWLOG
+typedef struct { u32 vis, node, fn, up, draws, t0, t1, end; } Visit;      /* up: number of the visit it belongs to (from 1), end: visits so far when it was left */
+extern Visit vl[6144]; extern u32 vl_n, vl_now;
+#endif
 #endif

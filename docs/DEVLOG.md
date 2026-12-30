@@ -54,3 +54,21 @@
 * Media Engine: runs our code on the PSP-3000 (`runtime/metest`, `tools/run/me_build.sh`, library in `third_party/me-core`, MIT). Same speed as
   the main CPU (list building 2.47 against 2.52 ms, cache misses 3.08 against 3.14 ms). Both at once cost the main CPU 0 to 10 %.
   It stops cleanly on a quit flag; the watchdog of the test sets it too. No VFPU there and no system calls.
+* One ordinary picture on the PSP (about 440 draws, log of all node visits, `DRAWLOG=1`, `tools/analysis/tree.py`): drawing pass 25 to 27 ms
+  (about 40 us a shape), visibility 11 to 14 ms, bounding spheres 7 to 8 ms. 447 of 590 shapes use one material and one geometry class.
+* `n_shape` (3cabc0): these shapes skip the game's material and geometry functions; the vertices and state found once are kept (`Geo`, `Strip`)
+  and looked at again every 8th picture. The planes of the view are made once per matrix. Pictures: at most 4 of 31 levels, 342 pixels.
+* The table of kept vertices had been overflowing unnoticed (2048 places, bad hash): sets without a place were converted every picture.
+  Now 4096 places, sets out of use for 30 pictures give theirs away, 8 MB for the vertices.
+* PSP, same scenes: 515 draws 13-14 -> 16-17 fps, 1135 draws 10 -> 12 fps; 1190 draws still 8-9 fps, there the vertex memory overflows.
+* The build scripts ran the old program after a failed build; they stop now.
+* Six more functions of the scene tree in C (`42d9f8`, `42dba8`, `42ceb8`, `42c458`, `436f10`, `434750`).
+* Kept vertices, second look: the key held pointers a set does not use (normals, colours), with whatever the set before had left there, so
+  the same set was converted and kept again and again. Fixed: 22,105 -> 1,249 conversions in a run on the PSP. The memory is now a real
+  allocator that takes back sets out of use; vertices without needed alpha take 12 instead of 16 bytes (colours in 16 bits, pictures at
+  most 6 of 31 levels off). List building 24 -> 17 % of the time, 1190 draws: worst pictures about 150 -> 110 ms.
+* First cut in the picture: nothing below a radius of 4 pixels is drawn, groups included (`tiny_px` in `fast.c`, `tiny.txt` for another
+  limit, 0 = off). Less than 0.6 % of the pixels change: far tufts of grass and small parts. PSP, heaviest scene: 11 -> 14 fps, 1190 -> 950 draws, worst
+  pictures about 110 -> 80 ms.
+* Read for ideas: the skills of github.com/SandstoneDev/universal-ps2-recompiler (its licence differs, nothing copied). Useful measurements: a kept
+  GE list with one CALL per mesh instead of the commands every picture, Media Engine for computing rather than moving memory.

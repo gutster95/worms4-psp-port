@@ -13,7 +13,8 @@ same author: GT2, NFS3 (PS1 recompilation), NFS Porsche. Repo: github.com/gutste
 * No absolute user paths, e-mail addresses or other private details in committed files.
 
 ## Goals of the user
-Constant 30 fps on the real PSP and good controls first, with the Media Engine used for offloading. Then: sound, saves as
+Constant 30 fps on the real PSP and good controls first, with the Media Engine used for offloading. The port need not be 1:1: graphics may be reduced
+where that measurably gains time (say what visibly goes away). Then: sound, saves as
 real PSP savegames (savedata utility), the PSP on-screen keyboard for text fields, short loading times, all data repacked
 for the PSP by a converter on the PC, 16:9.
 
@@ -32,7 +33,8 @@ for the PSP by a converter on the PC, 16:9.
 
 `seconds.txt` (run time of the watchdog) and `keys.txt` (scripted buttons: picture, button mask, length) lie next to the
 program: `build/host` for the PSP, `emu/ppsspp/memstick/PSP/GAME/W4_boot` for PPSSPP. `nofps.txt` hides the FPS counter,
-`slow.txt` leaves out the functions rewritten in C (empty: all, else the addresses; `ab.sh` uses it to compare pictures).
+`tiny.txt` sets the size in pixels below which nothing is drawn (0 = original), `EXTRA=-DWHY WSLENV=EXTRA` before a build logs why
+vertices are converted. `slow.txt` leaves out the functions rewritten in C (empty: all, else the addresses; `ab.sh` uses it to compare pictures).
 
 ## PSPLink
 Version 4.0.1 on both sides. Start `usbhostfs_pc` WITHOUT `-n` (daemon mode dies silently on Windows); `psp.sh` does this.
