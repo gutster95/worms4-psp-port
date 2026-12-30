@@ -45,6 +45,7 @@ static void *gx_alloc(u32 n) {
         if (b->size < n) continue; if (b->size >= n + 1024) { Blk *r = (Blk *)((u8 *)(b + 1) + n); r->size = b->size - n - 64; r->used = 0; r->next = b->next; b->next = r; b->size = n; } b->used = 1; return b + 1; }
     return 0;
 }
+void *gx_memory(u32 n) { return gx_alloc(n); }
 static void gx_free(void *p) { if (p) ((Blk *)p - 1)->used = 0; }
 
 /* ---------- textures ---------- */

@@ -149,3 +149,14 @@
 * Tried and taken back: the landscape (1ebd30, 975 pieces) in C with groups of 8. A third of the tests, but no gain (heavy 1.19 -> 1.36 ms, light 0.81 -> 0.45).
   The 4 ms seen before were mostly the time measurement of 975 calls. Rule: never judge a function while its frequent callees are timed too;
   compare the same build with `slow.txt`.
+
+## Displays that do not change are not computed again (436ba0, 42e180)
+
+* `nohud.txt` (number of a picture) leaves the displays out from there on: drawing 10.8 -> 7.3 ms, visibility 7.4 -> 4.9, animation 2.9 -> 1.9. The displays are 45 of the
+  61 parts of a picture. About 20 of the 43 animated figures belong to them, too.
+* Counted what they put into the lists of things to draw (`parts:` in the log): most give the same shapes with the same matrices for seconds, up to a third of the pictures differ.
+* So the entries of a part are noted after a visit. After three equal visits the part rests: visited in every 4th picture, its entries are made from the notes in between; its spheres
+  and its animation rest too. A change ends the rest at once. Before notes are used, the tables of functions of shapes, geometry and materials are compared (freed ones differ).
+  Only in a match (part 4, the landscape, is there). What can be seen: a display starts to move up to 3 pictures (0.1 s) later.
+* PSP, whole picture: heavy 39.9 -> 33.4 ms, start of the match 42.9 -> 39.3, light 34.5 -> 34.0. Pictures in PPSSPP: equal but for rounding (at most 2 of 31).
+* 3e8578 (3 ms, unexplained before) is the animation of all figures (3f0430).

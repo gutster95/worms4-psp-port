@@ -132,11 +132,10 @@ u32 n_matrix(u32 vis, u32 node) {                                               
     return n_culled(vis, node);
 }
 /* Which animated figures were drawn (or seen by any view) lately: written here, read by n_figure */
-extern u32 pic_no; static struct { u32 node, pic, me, posed; } figs[256];
+extern u32 pic_no; static struct { u32 node, pic, me, posed, part; } figs[256]; extern u32 part_now;
 #define FIG(node) (figs + (((node) >> 4 ^ (node) >> 12) & 255))
 u32 n_switches(u32 vis, u32 node) {                                                                /* 434248: a node that can be hidden or can switch states off */
-    u32 s = vis ? vis - 4 : 0; if (B8(node, 11) & 4) return 0; u32 old = W32(s, 44); if (old && !visible(s, node + 20)) return 0; if (FIG(node)->node == node) FIG(node)->pic = pic_no;
-    u32 fl = B8(node, 11), a = B8(s, 67) != 0, b, one = W32(node, 48), r; if (fl & 32) B8(s, 67) = 0; b = B8(s, 68); if (fl & 64) B8(s, 68) = 0;
+    u32 s = vis ? vis - 4 : 0; if (B8(node, 11) & 4) return 0; u32 old = W32(s, 44); if (old && !visible(s, node + 20)) return 0; if (FIG(node)->node == node) if (FIG(node)->node == node) { FIG(node)->pic = pic_no; FIG(node)->part = part_now; }    u32 fl = B8(node, 11), a = B8(s, 67) != 0, b, one = W32(node, 48), r; if (fl & 32) B8(s, 67) = 0; b = B8(s, 68); if (fl & 64) B8(s, 68) = 0;
     if (one) { W32(s, 24) = node; r = visit(vis, one, *(u32 **)(vis + 24)); } else r = children(vis, W32(node, 44));
     B8(s, 68) = b; W32(s, 44) = old; B8(s, 67) = a; return r;
 }
@@ -206,11 +205,12 @@ void n_schedule(u32 *queues, u32 number, u32 now) {
 /* 3f0430(figure, seconds): the figure's time goes on, then its animation puts every bone in place. About 43 figures in a match, most of them not in view
    (trees, crates, parts of the menus): those are posed every 4th picture only, their time goes on. The time is absolute, so nothing is lost.
    Never twice a picture. slow.txt with 3f0430: as in the original. */
+int part_waits(u32 i);
 extern u32 node_callf(u32 a, u32 b, u32 fn, float x); u32 n_poses, n_poses_saved;
 u32 n_figure(u32 me, float dt) {
     static u32 h_bone; float t = *(float *)(me + 200) += dt; u32 node = W32(me, 120); n_poses++; if (!h_bone) h_bone = hot_addr(0x3e4878);
-    if (FIG(node)->node == node && FIG(node)->me == me) { u32 age = pic_no - FIG(node)->posed; if (!age || (pic_no - FIG(node)->pic > 1 && age < 4)) { n_poses_saved++; return 0; } }
-    else { FIG(node)->node = node; FIG(node)->me = me; FIG(node)->pic = pic_no; } FIG(node)->posed = pic_no;
+    if (FIG(node)->node == node && FIG(node)->me == me) { u32 age = pic_no - FIG(node)->posed, part = FIG(node)->part; if (part ? !age || part_waits(part - 1) : !age || (pic_no - FIG(node)->pic > 1 && age < 4)) { n_poses_saved++; return 0; } }
+    else { FIG(node)->node = node; FIG(node)->me = me; FIG(node)->pic = pic_no; FIG(node)->part = 0; } FIG(node)->posed = pic_no;
     u32 a = W32(me, 196); node_callf(a, a, VT(a, 40), t); a = W32(me, 196); node_call(a, (B8(W32(me, 120), 11) >> 5 & 1) ^ 1, VT(a, 36));
     if (!(B8(W32(me, 120), 11) >> 5 & 1)) for (u32 i = 0; i < (u32)((s32)(W32(me, 108) - W32(me, 104)) >> 2); i++) node_call(me, i, h_bone);
     u32 out[16] __attribute__((aligned(16))); a = W32(me, 196); node_call(a, (u32)out, VT(a, 44)); return 0;
@@ -295,11 +295,68 @@ u32 n_collect(u32 vis, u32 node) {                                              
 
 /* 436ba0 and 42e180(visitor, root): a visitor goes through one of the 61 parts of a picture (world, sky, displays, menus that are not shown): the first
    looks what is in view, the second computes the spheres before that. nohud.txt with the number of a picture: from there on only the first 16 parts, to measure what the displays cost. */
-int hud_off; static u32 part_of(u32 root) { static u32 known[128]; u32 i = 0; while (i < 127 && known[i] && known[i] != root) i++; known[i] = root; return i; }
+/* What a part has put into the lists of things to draw is noted after a visit (Item, its matrices), so that it can be put there again without a visit. */
+typedef struct { u32 list, state, shape, depth, top, view, m, vt, geo, mat, gvt, mvt; } Item;
+typedef struct { u32 n, nm, ok, still, visits, moved, other, us; Item it[48]; u32 mask[48]; float m[48][16]; } Part;
+#define NPART 48
+extern u32 n_part_rests, n_part_lost;
+#define FIRST_PART 16
+static Part *parts; static u32 part_len[160], len_pic, len_block, len_at;      /* length of the 141 lists; right as long as no entry has been made since */
+static u32 lists_of(u32 s) { u32 n = (W32(s, 296) - W32(s, 292)) / 16; return n <= 160 ? n : 0; }
+static void part_note(u32 s, Part *p) {
+    static Item it[48]; static float m[48][16]; static u32 mask[48]; u32 n = 0, nm = 0, seen[48], lists = lists_of(s), same; if (!lists) { p->ok = p->still = 0; return; }
+    for (u32 id = 0; id < lists; id++) {
+        u32 l = W32(s, 292) + id * 16, e = W32(l, 4); for (u32 q = W32(l, 0) + part_len[id]; q < e; q += 4) {
+            u32 r = *(u32 *)q, x = W32(r, 12), k = 0; if (n == 48) { p->ok = p->still = 0; len_pic = 0; return; } while (k < nm && seen[k] != (x & 0xffff)) k++;
+            if (k == nm) { if (nm == 48) { p->ok = p->still = 0; return; } seen[nm++] = x & 0xffff; u32 a = ((u32 *)W32(s, 248))[x & 0xffff]; memcpy(m[k], (void *)(a + 32), 64); mask[k] = *(u16 *)(a + 96); }
+            u32 shape = W32(r, 4), g = W32(shape, 52), a = W32(shape, 56);
+            it[n++] = (Item){id, W32(r, 0), shape, W32(r, 8), x & 0xfe000000, ((u32 *)W32(s, 276))[x >> 16 & 0x1ff], k, W32(shape, 0), g, a, g ? W32(g, 0) : 0, a ? W32(a, 0) : 0};
+        } part_len[id] = e - W32(l, 0); }
+    same = p->ok && n == p->n && nm == p->nm && !memcmp(it, p->it, n * sizeof *it); p->visits++; p->still++; if (!same) { p->other++; p->still = 0; } else if (memcmp(m, p->m, nm * 64)) { p->moved++; p->still = 0; }
+    memcpy(p->it, it, n * sizeof *it); memcpy(p->m, m, nm * 64); memcpy(p->mask, mask, nm * 4); p->n = n; p->nm = nm; p->ok = 1;
+}
+void parts_report(void) {
+    extern void say(const char *, ...); if (!parts) return; say("parts: %u rested, %u changed meanwhile (shapes, matrices, us; of 100 visits: moved, other shapes):", (unsigned)n_part_rests, (unsigned)n_part_lost); n_part_rests = n_part_lost = 0;
+    for (int i = 0; i < NPART; i++) { Part *p = parts + i; if (p->visits && (p->n || !p->ok)) say(" %d:%u visits,%u,%u,%u;%u,%u%s", i + FIRST_PART, (unsigned)p->visits, (unsigned)p->n, (unsigned)p->nm, (unsigned)(p->us / p->visits), (unsigned)(p->moved * 100 / p->visits), (unsigned)(p->other * 100 / p->visits), p->ok ? "" : "!"); p->visits = p->moved = p->other = p->us = 0; } say("\n");
+}
+/* A part whose last visits all gave the same is visited in every 4th picture only; in between its entries are made from the notes. The shapes are looked at first:
+   the game may have freed them (then their table of functions is another one). slow.txt with 436ba0: no rests. */
+u32 n_part_rests, n_part_lost, part_now; static u32 ground_pic;          /* the last picture with a landscape (part 4): only a match has rests, not the menus */
+static inline int part_rests(u32 i) { return parts && i < NPART && pic_no - ground_pic <= 1 && parts[i].ok && parts[i].still >= 2 && ((pic_no + i) & 3); }
+int part_waits(u32 i) { return part_rests(i); }
+static int part_again(u32 s, Part *p) {
+    if (!p->n) return 1; u32 lists = lists_of(s), nv = (W32(s, 280) - W32(s, 276)) / 4, view[4], idx[4], k = 0;
+    if (W32(s, 208) + p->nm > 512 || (W32(s, 256) - W32(s, 252)) / 4 < p->nm || !W32(s, 204)) return 0;
+    for (u32 i = 0, run = 0; i < p->n; i++) {
+        const Item *t = p->it + i; if (t->list >= lists || W32(t->shape, 0) != t->vt || W32(t->shape, 52) != t->geo || W32(t->shape, 56) != t->mat || (t->geo && W32(t->geo, 0) != t->gvt) || (t->mat && W32(t->mat, 0) != t->mvt)) return 0;
+        run = i && t->list == t[-1].list ? run + 1 : 1; u32 l = W32(s, 292) + t->list * 16; if ((W32(l, 8) - W32(l, 4)) / 4 < run) return 0;
+        u32 v = 0; while (v < k && view[v] != t->view) v++; if (v < k) continue; if (k == 4) return 0; const u32 *q = (u32 *)W32(s, 276); u32 j = 0; while (j < nv && q[j] != t->view) j++; if (j == nv) return 0; view[k] = t->view; idx[k++] = j;
+    }
+    u32 base = (W32(s, 252) - W32(s, 248)) / 4; for (u32 i = 0; i < p->nm; i++) {
+        u32 c = W32(s, 208), m = *(u32 *)W32(s, 204) + c * 112, e = W32(s, 252); W32(s, 208) = c + 1; memcpy((void *)(m + 32), p->m[i], 64); *(u16 *)(m + 96) = p->mask[i]; *(u32 *)e = m; W32(s, 252) = e + 4;
+    }
+    W32(s, 52) = ~0u;                                          /* whoever comes next has to bring a matrix along */
+    for (u32 i = 0; i < p->n; i++) {
+        const Item *t = p->it + i; u32 b = W32(s, 244), q, v = 0; if (b && 16 < W32(b, 8) - W32(b, 12)) { q = W32(b, 12); W32(b, 12) = q + 16; } else q = node_call(s + 240, 16, h_record); while (view[v] != t->view) v++;
+        W32(q, 0) = t->state; W32(q, 4) = t->shape; W32(q, 8) = t->depth; W32(q, 12) = t->top | idx[v] << 16 | (base + t->m); u32 l = W32(s, 292) + t->list * 16, e = W32(l, 4); *(u32 *)e = q; W32(l, 4) = e + 4;
+    }
+    return 1;
+}
+int hud_off; static u32 part_of(u32 root) { static u32 known[128], last; if (known[(last + 1) & 127] == root) return last = (last + 1) & 127; u32 i = 0; while (i < 127 && known[i] && known[i] != root) i++; known[i] = root; return last = i; }
 u32 n_scene(u32 s, u32 root) {
-    if (part_of(root) >= 16 && hud_off && pic_no >= (u32)hud_off) return 0;
+    u32 part = part_of(root); if (part >= 16 && hud_off && pic_no >= (u32)hud_off) return 0;
     W32(s, 20) = node_call(s, 0, VT(s, 20)); u32 k = node_call(s, 0, VT(s, 44)); W32(s, 28) = node_call(k, 0, VT(k, 40));
     u32 r = node_call(s, root, VT(s, 28)); if ((s32)r < 0) return r; r = visit(s + 4, root, *(u32 **)(s + 28)); node_call(s, root, VT(s, 32)); return r;
+}
+u32 n_balls(u32 s, u32 root) { if (part_rests(part_of(root) - FIRST_PART)) return 0; return n_scene(s, root); }                /* 42e180 */
+u32 n_view(u32 s, u32 root) {                                  /* 436ba0 */
+    u32 part = part_of(root); if (part == 4) { u32 b = W32(s, 244), at = b ? W32(b, 12) : 0, r = n_scene(s, root); if (W32(s, 244) != b || (b && W32(b, 12) != at)) ground_pic = pic_no; return r; }
+    if (part < FIRST_PART || part >= FIRST_PART + NPART) return n_scene(s, root);
+    if (!parts) { extern void *gx_memory(u32); parts = gx_memory(NPART * sizeof *parts); if (!parts) return n_scene(s, root); memset(parts, 0, NPART * sizeof *parts); } Part *p = parts + part - FIRST_PART;
+    if (part_rests(part - FIRST_PART)) { if (part_again(s, p)) { n_part_rests++; len_pic = 0; return 0; } n_part_lost++; p->still = 0; }
+    u32 lists = lists_of(s), b = W32(s, 244), t = sceKernelGetSystemTimeLow(); if (len_pic != pic_no || len_block != b || (b && len_at != W32(b, 12))) for (u32 i = 0; i < lists; i++) { u32 l = W32(s, 292) + i * 16; part_len[i] = W32(l, 4) - W32(l, 0); }
+    u32 at = b ? W32(b, 12) : 0;
+    part_now = part - FIRST_PART + 1; u32 r = n_scene(s, root); part_now = 0; p->us += sceKernelGetSystemTimeLow() - t; if (W32(s, 244) != b || (b && W32(b, 12) != at)) { part_note(s, p); b = W32(s, 244); } else { if (p->n || !p->ok) p->still = 0; else p->still++; p->n = p->nm = 0; p->ok = 1; p->visits++; } len_pic = p->ok ? pic_no : 0; len_block = b; len_at = b ? W32(b, 12) : 0; return r;
 }
 
 /* 473dd0(owner, index, &value, &key): entry number index of a map. The original walks there from the first one every time and is asked for all
