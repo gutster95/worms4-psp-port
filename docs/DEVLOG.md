@@ -70,7 +70,7 @@
 * First cut in the picture: nothing below a radius of 4 pixels is drawn, groups included (`tiny_px` in `fast.c`, `tiny.txt` for another
   limit, 0 = off). Less than 0.6 % of the pixels change: far tufts of grass and small parts. PSP, heaviest scene: 11 -> 14 fps, 1190 -> 950 draws, worst
   pictures about 110 -> 80 ms.
-* Read for ideas: the skills of github.com/SandstoneDev/universal-ps2-recompiler (its licence differs, nothing copied). Useful measurements: a kept
+* Read for ideas: the skills of github.com/SandstoneDev/universal-ps2-recompiler (two skills and its notes adopted, see CLAUDE.md). Useful measurements: a kept
   GE list with one CALL per mesh instead of the commands every picture, Media Engine for computing rather than moving memory.
 * Time of one picture on the PSP with stop watches at a few calls only (`kids.txt` over whole phases; at many calls the watch itself takes
   half of the time). 200 draws: drawing 28-31 ms, logic 19-22 ms; 930 draws: 48-52 and 24-26 ms. Inside the drawing part at 290 draws:

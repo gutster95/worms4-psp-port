@@ -39,3 +39,9 @@ vertices are converted. `slow.txt` leaves out the functions rewritten in C (empt
 ## PSPLink
 Version 4.0.1 on both sides. Start `usbhostfs_pc` WITHOUT `-n` (daemon mode dies silently on Windows); `psp.sh` does this.
 A frozen PSP (no answer to `pspsh -e ver`) has to be restarted by the user.
+
+## Adopted skills
+`.claude/skills/ps2rc-psp-porting` and `psp-performance` (from universal-ps2-recompiler, the user's wish): measured rules for the GE, Media Engine, caches,
+sound, disc and pacing; their `knowledge/` notes are in `third_party/universal-ps2-recompiler`. Read the topic's file before such work. What they
+say about the PS2RC engine, game packs and its translator does not apply here. Our own measurements on the PSP win over theirs.
+Keep licence, notice and the credit in README.md.

@@ -11,4 +11,8 @@ State (2026-12-30): the game starts on a real PSP-3000, the main menu holds 29 t
 levels are playable by script (turns, weapons, damage, crates). Not done yet: 30 fps in levels, sound, saving, videos,
 the Media Engine, the converter. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DEVLOG.md](docs/DEVLOG.md).
 
+Agent skills and measured PSP notes (`.claude/skills`, `third_party/universal-ps2-recompiler`): Based on PS2RC by SandstoneDev,
+https://github.com/SandstoneDev/PS2RC, Community: https://discord.gg/wV8x46ZTDu (own licence, included there).
+Media Engine library (`third_party/me-core`): mcidclan, MIT.
+
 Not affiliated with Team17. Worms is a trademark of its owner.

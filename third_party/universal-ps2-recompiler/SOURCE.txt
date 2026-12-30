@@ -1,0 +1,3 @@
+Source: https://github.com/SandstoneDev/universal-ps2-recompiler, commit 2973e6a (PS2RC License 1.2, see LICENSE and NOTICE.md).
+Unchanged copies: knowledge/{hardware,engines,workflow} here, skills/ps2rc-psp-porting and skills/psp-performance in .claude/skills/ of this
+repository. Paths in them such as knowledge/hardware/... mean this directory. Used as measured rules only; the port does not use the PS2RC engine.
