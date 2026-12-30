@@ -128,3 +128,9 @@
 * Started from 222 MHz the game sets 444 itself: 439.7 million cycles a second counted, 160 s without a fault, no gap in the sound. (ARK reports 453, one step too many.)
 * Second cut in the picture: nothing below a radius of 10 pixels instead of 4 (`tiny_px`). Heavy scene on the PSP 19-23 -> 25-26 fps, 900 -> 500-700 draws. Seen to be gone in
   the pictures: grass and a small green object far away. Open: the second may be a mine or a crate; what matters for the game must stay visible.
+* Darker triangles flashing in the sky (seen by the user in the options menu, PSP only): the dome (radius 9545) and the clouds before it (9499, 9407 ...) fall on the same step of
+  the 16 bit depth, so pieces of the dome hid the clouds. The dome does not write its depth any more (`DOME` in gfx.c). 14 screenshots before and after with
+  `tools/run/optshots.sh`: shards in most of them before, none after. PPSSPP never showed it. Still there: single black pixels in the seams of the dome.
+* PS (HOME) button: exit callback, the game ends between two pictures and halts the Media Engine first. Tested with `EXTRA=-DHOMETEST=20` (calls the callback by itself); after such a
+  build touch main.c, make does not see that EXTRA changed.
+* Media Engine `start -6`: seen twice, both times after the game before had been cut off by a reset while the Media Engine worked. The run after that starts it again. Let runs end by themselves.

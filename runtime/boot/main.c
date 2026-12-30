@@ -13,7 +13,7 @@ PSP_MAIN_THREAD_STACK_SIZE_KB(512);
 PSP_HEAP_SIZE_KB(256);
 static SceUID out; static Ctx ctx __attribute__((aligned(16)));
 void say(const char *f, ...) { char s[400]; va_list v; va_start(v, f); int n = vsnprintf(s, sizeof s, f, v); va_end(v); if (n > 399) n = 399; sceIoWrite(out, s, n); }
-void finish(void) { me_stop(); say("done\n"); sceIoClose(out); sceKernelExitGame(); sceKernelSleepThread(); }
+void finish(void) { static volatile int once; if (once++) sceKernelSleepThread(); me_stop(); say("done\n"); sceIoClose(out); sceKernelExitGame(); sceKernelSleepThread(); }
 void *emu_ptr(u32 a) { return (void *)a; }
 static u32 count(void) { return sceKernelGetSystemTimeWide() * 294912 / 1000; }
 static void unknown(u32 op, u32 pc) { static int n; if (n++ < 20) say("unknown instruction %08x at %06x\n", (unsigned)op, (unsigned)pc); }
@@ -45,6 +45,17 @@ void trace_picture(u32 draws) {                                  /* after every 
     u32 *b = (u32 *)TRBUF; if (!tracing) return; u32 n = tr_seen += draws > 300 || tr_seen >= 30;
     if (n >= 30 && n <= 33) { b[2 + 0] = n; if (n == 30) b[1] = 2; else if (b[0] < TREND - 0x1c0000 && n < 33) { *(unsigned short *)b[0] = 0xffff; b[0] += 2; } else { b[1] = 0; char s[160]; snprintf(s, sizeof s, "%s/trace.raw", home); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, b + 4, b[0] - TRBUF - 16); sceIoClose(o); say("trace: %u entries\n", (unsigned)(b[0] - TRBUF - 16) / 2); tracing = 0; } }
 }
+/* The PS (HOME) button: after the question of the system the game ends between two pictures (present), so that the GE and the Media Engine are at rest;
+   while it loads and draws nothing, after two seconds from here. */
+volatile int exit_asked;
+static int on_exit(int a, int c, void *p) { exit_asked = 1; for (int i = 0; i < 20 && exit_asked == 1; i++) sceKernelDelayThread(100000); if (exit_asked == 1) { say("ending from the outside\n"); finish(); } return 0; }
+static int exit_thread(SceSize n, void *p) {
+    int cb = sceKernelCreateCallback("exit", on_exit, 0), r = sceKernelRegisterExitCallback(cb); if (cb < 0 || r < 0) say("no exit callback %08x %08x\n", cb, r);
+#ifdef HOMETEST
+    sceKernelDelayThread(HOMETEST * 1000000); say("test: the exit callback is called\n"); sceKernelNotifyCallback(cb, 0);
+#endif
+    sceKernelSleepThreadCB(); return 0;
+}
 /* 444 MHz is what the game runs at (the user's decision; 333 is too slow). Only ARK-5 can do it, in steps from 333; elsewhere it stays at 333. ARK keeps
    the clock until the PSP is restarted, so it may already be up. clock.txt: another number of MHz. */
 extern void sctrlHENSetSpeed(int cpu, int bus); extern u32 sctrlHENGetSpeed(void);
@@ -59,6 +70,7 @@ int main(void) {
     SceUID m = sceKernelAllocPartitionMemory(2, "w4", PSP_SMEM_Addr, HOT + HOT_SIZE - BASE, (void *)BASE);   /* first of all: the heap goes behind it */
     if (m >= 0) trace_memory();
     out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); wd_report = report; { SceUID w = sceIoOpen("seconds.txt", PSP_O_RDONLY, 0); char t[8] = {0}; int k = 5; if (w >= 0) { sceIoRead(w, t, 7); sceIoClose(w); sscanf(t, "%d", &k); } watchdog(k, out); } clock_up();
+    { SceUID t = sceKernelCreateThread("exit", exit_thread, 0x11, 0x2000, THREAD_ATTR_USER, 0); if (t >= 0) sceKernelStartThread(t, 0, 0); }
     say("free %u\n", (unsigned)sceKernelMaxFreeMemSize());
     if (m < 0) { say("no memory %08x\n", m); finish(); }
     memset((void *)BASE, 0, HOT + HOT_SIZE - BASE);

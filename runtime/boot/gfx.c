@@ -178,9 +178,13 @@ static void lights(int on) {
         c = 0; for (int i = 0; i < 3; i++) { int v = lcol[l][i] * 255; c |= (u32)(v < 0 ? 0 : v > 255 ? 255 : v) << i * 8; } sceGuLightColor(l, GU_DIFFUSE, c); }
 }
 static u32 light_of(int on) { on = on != 0; if (!light_list[on]) { if (state_n > STATE_BYTES - 1024) return light_list[on ^ 1]; light_list[on] = state_open(); lights(on); state_close(); } return light_list[on]; }
+/* The dome of the sky (radius about 9500) and the clouds in front of it (9499, 9407 ...) fall on the same step of the PSP's 16 bit depth: pieces of the dome
+   hid the clouds, others with every picture. Nothing lies behind the dome, so it does not write its depth. Flat things (water) keep theirs. */
+#define DOME(x, y, z, s) ((x) > 5000 && (y) > 5000 && (z) > 5000 && !((s)[11] & 1))
+static const u32 *dome_state(const u32 *s) { static u32 t[18]; memcpy(t, s, sizeof t); t[11] |= 1; return t; }
 /* Everything a draw needs besides its vertices: state, lights, texture offset (scrolling), matrix with scale */
 static int head(int lit, const float *m, float sx, float sy, float sz, u32 scroll) {
-    u32 st = same_state ? last_list : 0, now = state_of(state), l = light_of(lit); float u = 0, w = 0; if (scroll >= BASE && scroll < RAM_TOP + D) { u = ((float *)scroll)[12]; w = ((float *)scroll)[13]; }
+    u32 st = same_state ? last_list : 0, now = state_of(DOME(sx, sy, sz, state) ? dome_state(state) : state), l = light_of(lit); float u = 0, w = 0; if (scroll >= BASE && scroll < RAM_TOP + D) { u = ((float *)scroll)[12]; w = ((float *)scroll)[13]; }
     if (st == now && l == last_l && same_matrix && m == last_m && sx == last_scale[0] && sy == last_scale[1] && sz == last_scale[2] && u == last_u && w == last_v) return 1;
     u32 *p = record(R_HEAD, W_HEAD, O_HEAD); if (!p) return 0; float *f = (float *)p; same_matrix = 1; last_m = m; last_l = l;
     p[1] = now; p[2] = l; f[3] = last_u = u; f[4] = last_v = w; f[5] = last_scale[0] = sx; f[6] = last_scale[1] = sy; f[7] = last_scale[2] = sz; for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) f[8 + i * 3 + k] = m[i * 4 + k]; return 1;
@@ -425,6 +429,7 @@ static int run_add(u32 shape, const u32 *tbl, u32 h_mat, u32 h_geo) {
         if (tx) W32(a, 220) = 147; mats[h].a = a; mats[h].pic = frame_no + 1; mats[h].state = (const u32 *)(a + 128); mats[h].list = state_of(mats[h].state); same_matrix = 0;
     }
     const u32 *st = mats[h].state, *w = (const u32 *)g; u32 i = (g >> 4 ^ g >> 12) & (NGEO - 1), lit = (st[6] & 2) | alpha_used(st); const Geo *k = 0; for (int t = 0; t < 4; t++, i = (i + 1) & (NGEO - 1)) if (geos[i].key[0] == g && geos[i].lit == lit) { k = geos + i; break; }
+    if (k && DOME(k->scale[0], k->scale[1], k->scale[2], st)) return 0;
     if (!k || !k->count || !((frame_no + i) & 7) || frame_no - k->made > 8 || !(B8(g, 11) & 1) || tbl[*(u16 *)(g + 6)] != h_geo) return 0;
     if ((w[16] ^ k->key[1]) | (w[17] ^ k->key[2]) | (w[18] ^ k->key[3]) | (w[19] ^ k->key[4]) | (w[20] ^ k->key[5]) | (w[21] ^ k->key[6]) | (w[23] ^ k->key[7])) return 0;
     if (run_n && (run_n == NRUN || run_lit != k->pad || (run_geo != k && memcmp(run_geo->scale, k->scale, 12)))) run_end(); run_geo = k; run_lit = k->pad;
@@ -593,6 +598,7 @@ static void present(void *fb) {
 }
 void gx_end(Frame *f, Ctx *c) {
     extern volatile int wd_stop; extern void report_hang(void);
+    { extern volatile int exit_asked; if (exit_asked) { exit_asked = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending: PS button\n"); sceDisplayWaitVblankStart(); finish(); } }
     if (wd_stop == 1) { wd_stop = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending between two pictures\n"); report_hang(); sceDisplayWaitVblankStart(); finish(); }
     if (!in_frame) return; in_frame = 0; records_end(); fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; fps_draw((frame_no - 1) % 3 * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % 3 * FB_SIZE)); }
