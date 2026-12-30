@@ -3,6 +3,7 @@
 #include <psppower.h>
 #include "me-core.h"
 #include "me.h"
+#include "snd.h"
 static inline me_u32 fbits(float f) { union { float f; me_u32 u; } x; x.f = f; return x.u >> 8; }
 static inline float part(float a) { float t = a - (float)(int)a; return t < 0 ? t + 1 : t; }
 /* The four sides of the view and the plane behind the eye in the space of the model, by columns; [5..9] the absolute values */
@@ -22,7 +23,8 @@ static inline int outside(float q[10][4], const float *c, const float *e) {
 void me_work(const me_u32 *p, volatile MeShared *s, me_u32 shift, int engine, MeResult *r) {
     volatile me_u32 *o = 0, *from = 0; float proj[16], planes[10][4]; const me_u32 *head = 0; int planes_ok = 0, head_new = 0, scaled = 0; me_u32 l_state = 0, l_light = 0, hidden = 0, verts = 0, words = 0; float lu = 0, lv = 0; me_u32 end = engine ? s->end : 0;
     for (;;) {
-        while (engine && ((me_u32)p >= end || (me_u32)(p + (*p >> 8)) > end)) { for (int i = 0; i < 30; i++) asm volatile("nop"); if (s->quit) return; end = s->end; s->at = (me_u32)p; s->saw = (me_u32)p < end ? *p : 0; }
+        while (engine && ((me_u32)p >= end || (me_u32)(p + (*p >> 8)) > end)) { for (int i = 0; i < 30; i++) asm volatile("nop"); if (s->quit) return; snd_poll(); end = s->end; s->at = (me_u32)p; s->saw = (me_u32)p < end ? *p : 0; }
+        if (engine) snd_poll();
         me_u32 kind = *p & 255; const float *f = (const float *)p;
         if (kind == R_LAST) break;
         switch (kind) {
@@ -57,7 +59,7 @@ static MeShared shared __attribute__((aligned(64))); int me_on, me_check;
 __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
     volatile MeShared *s = SH; me_u32 seen = 0; s->alive = 1; meLibSync();
     while (!s->quit) {
-        if (s->seq == seen) { s->beat++; for (int i = 0; i < 100; i++) asm volatile("nop"); continue; }
+        if (s->seq == seen) { s->beat++; snd_poll(); for (int i = 0; i < 100; i++) asm volatile("nop"); continue; }
         seen = s->seq; meLibDcacheWritebackInvalidateAll(); MeResult r = {0, 0, 0}; me_work((const me_u32 *)s->start, s, 0, 1, &r); s->hidden = r.hidden; s->verts = r.verts; s->words = r.words; meLibSync(); s->done = seen; meLibSync();
     }
     s->halted = 1; meLibSync(); meLibHalt();

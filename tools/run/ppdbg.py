@@ -31,9 +31,11 @@ D = 0x8800000
 def chain(tid, sp):
     """return addresses on the stack, as addresses of the original program"""
     import os.path; T = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../build/stage1/image.bin'), 'rb').read(4872160); out = []
-    r = ask('memory.read', address=sp, size=min(0x900, 0x1000 - (sp & 0xfff)))
-    if 'base64' not in r: r = ask('memory.read', address=sp, size=0x200)
-    m = base64.b64decode(r.get('base64', ''))
+    m = b''
+    while len(m) < 0x1400:                                        # page by page, up to the end of the stack
+        q = sp + len(m); r = ask('memory.read', address=q, size=0x1000 - (q & 0xfff))
+        if 'base64' not in r: break
+        m += base64.b64decode(r['base64'])
     for k in range(0, len(m) - 3, 4):
         v, = struct.unpack_from('<I', m, k); a = v - D - 0x100000
         if 8 <= a < len(T) and a & 3 == 0:

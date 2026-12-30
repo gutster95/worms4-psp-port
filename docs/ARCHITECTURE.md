@@ -25,6 +25,7 @@ with `LIVEMASK=1`).
 ## Memory (PSP-3000, large memory mode)
 | Address | Content |
 |---|---|
+| 0x08400000 | the 4 MB that all PSP programs may lock: the PS2 sound chip's 2 MB, the rest free |
 | 0x08804000 | our program (w4boot) |
 | 0x08900000 | game image, bss and game heap up to 0x0a7ff000 |
 | 0x0a800000 | stubs, helper address in word 0; code of the hooks from +0x1f0000 |
@@ -38,12 +39,20 @@ with `LIVEMASK=1`).
   (`direct`) and watches a few places (`observers`, `light`). `fast.c`: hot game functions rewritten in C.
 * `gfx.c`: replaces the PS2 graphics driver (VU1/GIF) with GE lists. Vertices are converted once and kept; sets the game
   does not call fixed are checked at sample points every picture and completely every 16th picture.
+* `me.c`: runs on the Media Engine: reads the records `gfx.c` writes during a picture, leaves out what is not in view, writes the GE commands; between
+  records it mixes sound. PPSSPP, `nome.txt`: the main CPU does both. Rules: it writes only to its own memory, uncached; it never reads behind a record.
+* Sound: the game keeps its own library (Sensaura CODA) as translated code. `sal.c` stands in for the library's driver on the I/O processor: it takes the lists of
+  commands (RPC 0x12347), keeps files, buffers and voices, loads banks and stream pieces in a thread and answers with the status the library expects. The
+  answer to a list that was not waited for is delivered at the next call of the audio manager (`sal_deliver`); at once, the library would loop for ever.
+  `snd.c` decodes and mixes the 48 voices in blocks of 512 frames at 44.1 kHz, on the Media Engine. Left out: reverb, envelopes (the game asks for flat ones), sample queues.
+* Files of the disc are opened by name (`d_open` ... in `hooks.c`) instead of through the PS2's CD library.
 * `hw.c`: vblank, interrupts. `pad.c`: controls and scripted buttons.
 
 ### Measuring
 * `timed.txt` (function addresses) and `kids.txt` (pairs start/end: every call these functions make, by target) next to the
   program: log line "times:" once a second with ms and calls per picture. The stop watches themselves cost time.
 * `seed.txt` fixes the random start values, `noshots.txt` switches the pictures off.
+* `snddump.txt` next to the program: everything played goes to `sound.raw`; `soundraw.py` shows level and gaps, makes a WAV.
 * `tools/analysis/`: `samp.py` (samples), `counters.py` (CPU counters), `stubcost.py`, `dis.py <addr>` (original code).
 
 ## Tests

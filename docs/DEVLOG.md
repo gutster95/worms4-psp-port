@@ -101,3 +101,8 @@
 * What it gains so far: nothing (11-17 fps in the heavy scene with and without it). This part was too small a share of the main CPU's work.
 * New search for the order of the code after that: 27,000 -> 14,000 simulated misses per picture, on the PSP 2.54 -> 2.24 per 1000 cycles. Back to the speed before
   (200 draws 20-23 fps, over 900 draws 12-17); with and without the Media Engine still the same. Next: whole passes of the drawing on it.
+* Sound. The game's library runs as translated code; its driver on the I/O processor is replaced by `sal.c`, the sound chip by `snd.c` on the Media Engine
+  (see ARCHITECTURE.md). Found on the way: the answers must not come at once (the library waited in a loop for time to pass), and a new thread does not know the
+  folder of the program, so files are opened by the game's thread. Checked: a piece of music decoded on the PC is found again in the recording from
+  PPSSPP, both channels at the same place (correlation 0.7 to 0.9, the other channel is mixed in). PSP: 7,697 blocks (89 s) mixed by the Media Engine,
+  84 pieces of streams loaded, none too late. Heard so far: music, surroundings, banks loaded; effects of weapons and speech not tested by hand yet.

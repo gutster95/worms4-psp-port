@@ -32,6 +32,35 @@ static int read_sectors(u32 lbn, u32 n, char *to) {
         memset(to, 0, n * 2048); sceIoLseek32(fd[i], (lbn - disc[i].lbn) * 2048, PSP_SEEK_SET); return sceIoRead(fd[i], to, n * 2048); }
     return -1;
 }
+/* Files of the disc by name: "disc/<path>" if it lies there, else the directory of the image */
+typedef struct { u32 lbn, size, pos; SceUID fd; } DFile; static DFile dfile[32];
+static int iso_find(const char *path, u32 *lbn, u32 *size) {
+    static char sec[2048] __attribute__((aligned(64))); if (read_sectors(16, 1, sec) <= 0) return 0; u32 l, n; memcpy(&l, sec + 158, 4); memcpy(&n, sec + 166, 4);
+    for (;;) { while (*path == '/') path++; int k = strcspn(path, "/"), last = !path[k], hit = 0;
+        for (u32 s = 0; s < (n + 2047) / 2048 && !hit; s++) { if (read_sectors(l + s, 1, sec) <= 0) return 0;
+            for (int o = 0; o < 2048 && sec[o]; o += (u8)sec[o]) { int m = (u8)sec[o + 32]; char *nm = sec + o + 33; if (m < k || strncasecmp(nm, path, k) || (m > k && nm[k] != ';')) continue; memcpy(&l, sec + o + 2, 4); memcpy(&n, sec + o + 10, 4); hit = 1; break; } }
+        if (!hit) return 0;
+        if (last) { *lbn = l; *size = n; return 1; } path += k; }
+}
+static int d_close(int h);
+static int d_open(const char *name) {
+    char p[256]; const char *s = strchr(name, ':'); s = s ? s + 1 : name; while (*s == '\\' || *s == '/') s++; int n = sprintf(p, "disc/"); for (; *s && *s != ';' && n < 250; s++) p[n++] = *s == '\\' ? '/' : toupper((unsigned char)*s); p[n] = 0;
+    int i = 0; while (i < 32 && dfile[i].size) i++; if (i == 32) { say("sound: too many files\n"); return -1; }
+    DFile *f = &dfile[i]; f->pos = 0; f->fd = sceIoOpen(p, PSP_O_RDONLY, 0); if (f->fd >= 0) { f->size = sceIoLseek32(f->fd, 0, PSP_SEEK_END); f->lbn = 0; } else if (!iso_find(p + 5, &f->lbn, &f->size)) { say("sound: no file %s\n", p); return -1; }
+    say("sound file %d: %s, sector %u, %u bytes\n", i, p, (unsigned)f->lbn, (unsigned)f->size); return i + 1;
+}
+int disc_file(const char *name, u32 *lbn, u32 *size) { int h = d_open(name); if (h < 0) return 0; *lbn = dfile[h - 1].lbn; *size = dfile[h - 1].size; d_close(h); return 1; }
+static int d_close(int h) { DFile *f = &dfile[h - 1]; if (h < 1 || h > 32) return -1; if (f->fd >= 0) sceIoClose(f->fd); f->size = 0; return 0; }
+static int d_seek(int h, int o, int w) { DFile *f = &dfile[h - 1]; if (h < 1 || h > 32) return -1; f->pos = w == 0 ? o : w == 1 ? f->pos + o : f->size + o; return f->pos; }
+static int d_tell(int h) { return h < 1 || h > 32 ? -1 : (int)dfile[h - 1].pos; }
+static int d_read(int h, int n, char *to) {
+    DFile *f = &dfile[h - 1]; if (h < 1 || h > 32) return -1; if (n > (int)(f->size - f->pos)) n = f->size - f->pos; if (n <= 0) return 0;
+    if (f->fd >= 0) { sceIoLseek32(f->fd, f->pos, PSP_SEEK_SET); n = sceIoRead(f->fd, to, n); f->pos += n; return n; }
+    static char sec[2048] __attribute__((aligned(64))); int left = n;
+    while (left > 0) { u32 o = f->pos & 2047, l = f->lbn + f->pos / 2048; int k; if (o || left < 2048) { k = 2048 - o; if (k > left) k = left; if (read_sectors(l, 1, sec) < 0) return -1; memcpy(to, sec + o, k); } else { k = left & ~2047; if (read_sectors(l, k / 2048, to) < 0) return -1; }
+        to += k; left -= k; f->pos += k; }
+    return n;
+}
 static u32 cd_reads, cd_log[40][3], cd_logn;
 static void cd_note(u32 lbn, u32 n) {                          /* joined runs of reads: start, sectors, time */
     static u32 next; cd_reads += n; if (lbn != next || !cd_logn) { u32 *r = cd_log[cd_logn++ % 40]; r[0] = lbn; r[1] = 0; r[2] = sceKernelGetSystemTimeLow() / 1000; } cd_log[(cd_logn - 1) % 40][1] += n; next = lbn + n;
@@ -48,18 +77,21 @@ static void cd_service(u32 id, u32 fn, u32 *send, u32 ss, u32 *recv, u32 rs) {
     } else if (id == 0x80000595 && fn == 1) { cd_note(send[0], send[1]); int k = read_sectors(send[0], send[1], (char *)(send[2] & 0x0fffffff)); if (n++ < 12 || 0) say("  sectors %u + %u -> %08x: %d\n", (unsigned)send[0], (unsigned)send[1], (unsigned)send[2], k); }
     if (recv && rs >= 4) recv[0] = ans;
 }
+void sal_call(const s16 *p, u32 size, u32 *recv, u32 rsize); void sal_deliver(void); extern u32 sal_end;
 static u32 h_call(Frame *f, Ctx *c) {                         /* sceSifCallRpc(client, fn, mode, send, ssize, recv, rsize, endfunc, endarg) */
     u32 id = server_of(f->r[4]), fn = f->r[5], send = f->r[7], ss = f->r[8], recv = f->r[9], rs = f->r[10], end = f->r[11], arg = stack_arg(f, 0); static int n;
-    if (id != 0x80000595 && n++ < 90) { say("RPC %08x fn %x send %x recv %x from ra %06x:", (unsigned)id, (unsigned)fn, (unsigned)ss, (unsigned)rs, (unsigned)(f->r[31] - D));
+    if (id != 0x80000595 && id != 0x12347 && n++ < 90) { say("RPC %08x fn %x send %x recv %x from ra %06x:", (unsigned)id, (unsigned)fn, (unsigned)ss, (unsigned)rs, (unsigned)(f->r[31] - D));
         for (int i = 0; i < 4 && i * 4 < (int)ss; i++) { say(" %08x", (unsigned)((u32 *)send)[i]); } say("\n"); }
     if (recv && rs && rs < 0x100000) memset((void *)recv, 0, rs);
-    if (id == 0x80000006 && recv && rs >= 4) { ((u32 *)recv)[0] = 1; if (ss > 8) say("  module %.60s\n", (char *)send + 8); }     /* LOADFILE: module id */
+    if (id == 0x80000006 && recv && rs >= 4) { ((u32 *)recv)[0] = fn == 0xff ? *(u32 *)(0x6fe240 + D) : 1;    /* 0xff: version of the module loader, the one the library expects */ if (ss > 8) say("  module %.60s\n", (char *)send + 8); }     /* LOADFILE: module id */
     if (id == 0x80000400 && recv && rs >= 4) {                   /* memory card: versions for the library's check, otherwise "no card" */
         u32 *r = (u32 *)recv; if (fn == 0xfe && rs >= 12) { r[0] = 0; r[1] = 0x20a; r[2] = 0x20e; } else r[0] = (u32)-10; }
+    if (id == 0x12347) { sal_call((const s16 *)send, ss, (u32 *)recv, rs); if (f->r[6] & 1) { sal_end = end; return 0; } }     /* not waited for: the answer arrives later (sal_deliver) */
     if (id >> 8 == 0x800005) cd_service(id, fn, (u32 *)send, ss, (u32 *)recv, rs);
     if (end) { u32 io[13] = {0}; io[0] = arg; io[12] = f->r[28]; game_call(end, io); }
     return 0;
 }
+static u32 h_rpcloop(Frame *f, Ctx *c) { say("RPC loop of a thread, ra %x\n", (unsigned)(f->r[31] - D)); for (;;) sceKernelSleepThread(); return 0; }     /* sceSifRpcLoop: the sound driver's requests to the library */
 static void path(char *o, const char *s) {                     /* cdrom0:\DIR\FILE.EXT;1 -> disc/DIR/FILE.EXT */
     const char *p = strchr(s, ':'); p = p ? p + 1 : s; while (*p == '\\' || *p == '/') p++; int n = sprintf(o, "disc/"); while (*p && *p != ';' && n < 250) { o[n++] = *p == '\\' ? '/' : toupper((unsigned char)*p); p++; } o[n] = 0;
 }
@@ -101,9 +133,8 @@ static const struct { u32 a; Hook h; } hooks[] = {
     {0x536c98, h_zero}, {0x536d38, h_zero}, {0x537388, h_zero}, {0x537640, h_zero}, {0x537b58, h_zero},                     /* GIF/VIF/DMA reset and waits */
     {0x54ee08, h_ctors},
     
-    {0x131368, h_one},                                             /* the game's own option "no sound" */
     {0x2d56c8, h_zero}, {0x2d5b70, h_zero},                        /* videos: "cannot open", the game skips them (state 7) */
-    {0x53cdc0, h_zero}, {0x53cf60, h_zero}, {0x53c6f0, h_zero}, {0x53d430, h_bind}, {0x53d600, h_call}, {0x53d7f0, h_zero}, {0x53cb68, h_one},
+    {0x53cdc0, h_zero}, {0x53cf60, h_zero}, {0x53c6f0, h_zero}, {0x53d430, h_bind}, {0x53d600, h_call}, {0x53d7f0, h_zero}, {0x53d830, h_zero}, {0x53d8c8, h_zero}, {0x53dce0, h_rpcloop}, {0x53cb68, h_one},
     {0x541ba8, h_one}, {0x541b70, h_one}, {0x5419e8, h_module}, {0x539758, h_one}, {0x539c30, h_one}, {0x539a38, h_two},     /* IOP reset, module loading, disc drive state */
     {0x53c9d8, h_zero}, {0x53ca08, h_zero}, {0x53c5e0, h_print},
     {0x53e618, h_open}, {0x53e8a0, h_close}, {0x53ea20, h_seek}, {0x53ec58, h_read}, {0x53ac68, h_zero}, {0x53ace8, h_write},
@@ -117,7 +148,8 @@ static int n_strncmp(const char *a, const char *b, u32 n) { return strncmp(a, b,
 static char *n_strcpy(char *d, const char *s) { return strcpy(d, s); }
 static int n_memcmp(const void *a, const void *b, u32 n) { return memcmp(a, b, n); }
 static void *n_memchr(const void *a, int v, u32 n) { return memchr(a, v, n); }
-static const struct { u32 a; void *to; } direct[] = { {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset} };
+static const struct { u32 a; void *to; } direct[] = { {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset},
+    {0x47c758, sal_deliver}, {0x4bf5f0, d_open}, {0x4bf678, d_close}, {0x4beaa8, d_read}, {0x4bf6f0, d_seek}, {0x4bf7f0, d_tell} };   /* the sound library's file access */
 /* fast.c, entered like the C library; "slow.txt" can leave them out */
 extern void n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void);
 static const struct { u32 a; void *to; } quick[] = { {0x1df4f0, n_ray}, {0x473dd0, n_mapat}, {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds}, {0x1c6230, n_height}, {0x1c6800, n_parabola}, {0x3cabc0, n_shape},
