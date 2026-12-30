@@ -293,6 +293,15 @@ u32 n_collect(u32 vis, u32 node) {                                              
     enqueue(s, id, node); return 0;
 }
 
+/* 436ba0 and 42e180(visitor, root): a visitor goes through one of the 61 parts of a picture (world, sky, displays, menus that are not shown): the first
+   looks what is in view, the second computes the spheres before that. nohud.txt with the number of a picture: from there on only the first 16 parts, to measure what the displays cost. */
+int hud_off; static u32 part_of(u32 root) { static u32 known[128]; u32 i = 0; while (i < 127 && known[i] && known[i] != root) i++; known[i] = root; return i; }
+u32 n_scene(u32 s, u32 root) {
+    if (part_of(root) >= 16 && hud_off && pic_no >= (u32)hud_off) return 0;
+    W32(s, 20) = node_call(s, 0, VT(s, 20)); u32 k = node_call(s, 0, VT(s, 44)); W32(s, 28) = node_call(k, 0, VT(k, 40));
+    u32 r = node_call(s, root, VT(s, 28)); if ((s32)r < 0) return r; r = visit(s + 4, root, *(u32 **)(s + 28)); node_call(s, root, VT(s, 32)); return r;
+}
+
 /* 473dd0(owner, index, &value, &key): entry number index of a map. The original walks there from the first one every time and is asked for all
    145 in turn; here the walk goes on where the last call ended, as long as it is the same map with the same number of entries. */
 static u32 map_next(u32 n) {                                                                       /* 42b0f8: the next node of the red-black tree */
