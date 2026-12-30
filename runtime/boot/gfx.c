@@ -472,7 +472,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
         u32 sig = pick(q.pc, q.cs * n) + pick(q.pt, q.ts * n) * 3 + pick(q.pr, q.rs ? q.rs * n : 4) * 5 + pick(q.pn, q.ns * n) * 7;
         u32 full = 0; int look = !fixed_set && t < 8 && (!k->v || ((frame_no + h) & 15) == 0 || k->sig != sig);
         if (look) { full = whole(q.pc, q.cs * n) + whole(q.pt, q.ts * n) * 3 + whole(q.pr, q.rs ? q.rs * n : 4) * 5 + whole(q.pn, q.ns * n) * 7; if (k->v && k->full != full) sig ^= 0x55555555 & -(k->sig == sig); }
-        if (t < 8 && k->v && k->changes > 3) { if (k->sig == sig && ++k->changes > 200) k->changes = 0; k->sig = sig; k->full = full; goto live; }
+        if (t < 8 && k->v && k->changes > 3) { if (k->sig != sig) k->changes = 4; else if (++k->changes > (n >= 500 ? 12 : 200)) k->changes = 0;       /* large ones (the ground after an explosion) count as at rest again after 8 pictures */ k->sig = sig; k->full = full; goto live; }
         if (t < 8 && !(k->v && k->sig == sig)) { int ch = k->v ? k->changes + 1 : 0; u32 need = (q.size * n + 15) & ~15u; u8 *to;       /* new, or changed: then in a new place, the GE may still read the old one */
             to = place(need, h);
             
@@ -487,7 +487,14 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
 #ifdef WHY
     static u32 why_n; if (!v && n_draw > 900 && (frame_no % 50) < 2 && why_n < 700) { why_n++; say("WHY pic %u set %x %x %x %x n %u prim %u fmt %x fixed %d small %d rec %d room %d\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)prim, (unsigned)fmt, fixed_set, q.small, rec_n, full_at == frame_no); }
 #endif
-    live:if (!v) { v = pool(q.size * n); if (!v) return 0; build(&q, n, v); }
+    live:;
+#ifdef WHY
+    { static u32 cnt[6], ver[6], pics, last, sets[64][3], ns; int w = prim >= 5 || index ? 5 : v ? 0 : prim == 4 ? 1 : !kept ? 2 : n <= 12 && !fixed_set ? 3 : 4; cnt[w]++; ver[w] += n;       /* what is converted anew, by caller and size */
+      if (!v) { u32 i = 0; while (i < ns && (sets[i][0] != f->r[31] - D || sets[i][1] != n)) i++; if (i < 64) { if (i == ns) { ns++; sets[i][0] = f->r[31] - D; sets[i][1] = n; sets[i][2] = 0; } sets[i][2]++; } }
+      if (last != frame_no) { last = frame_no; if (++pics == 50) { say("WHYSUM pic %u, in 50 pictures sets/vertices: kept %u/%u quads %u/%u nokeep %u/%u small %u/%u changing %u/%u skin %u/%u;", (unsigned)frame_no, (unsigned)cnt[0], (unsigned)ver[0], (unsigned)cnt[1], (unsigned)ver[1], (unsigned)cnt[2], (unsigned)ver[2], (unsigned)cnt[3], (unsigned)ver[3], (unsigned)cnt[4], (unsigned)ver[4], (unsigned)cnt[5], (unsigned)ver[5]);
+        for (u32 i = 0; i < ns; i++) if (sets[i][2] > 40) say(" %x:%u*%u", (unsigned)sets[i][0], (unsigned)sets[i][1], (unsigned)sets[i][2]); say("\n"); pics = ns = 0; memset(cnt, 0, sizeof cnt); memset(ver, 0, sizeof ver); } } }
+#endif
+    if (!v) { v = pool(q.size * n); if (!v) return 0; build(&q, n, v); }
     int lit = type & GU_NORMAL_8BIT ? (state[6] & 2) : 0; if (!head(lit, model, sx, sy, sz, G32(0x6f6d00))) return 0;
     if (prim == 4) quads(type, q.size, n, v, lo, hi); else draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type | (index ? GU_INDEX_16BIT : 0), n, index, v, lo, hi);
     return 0;

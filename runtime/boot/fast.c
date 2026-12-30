@@ -297,7 +297,7 @@ u32 n_collect(u32 vis, u32 node) {                                              
    looks what is in view, the second computes the spheres before that. nohud.txt with the number of a picture: from there on only the first 16 parts, to measure what the displays cost. */
 /* What a part has put into the lists of things to draw is noted after a visit (Item, its matrices), so that it can be put there again without a visit. */
 typedef struct { u32 list, state, shape, depth, top, view, m, vt, geo, mat, gvt, mvt; } Item;
-typedef struct { u32 n, nm, ok, still, visits, moved, other, us; Item it[48]; u32 mask[48]; float m[48][16]; } Part;
+typedef struct { u32 n, nm, ok, still, visits, moved, other, us, why[8]; Item it[48]; u32 mask[48]; float m[48][16]; } Part;
 #define NPART 48
 extern u32 n_part_rests, n_part_lost;
 #define FIRST_PART 16
@@ -310,14 +310,17 @@ static void part_note(u32 s, Part *p) {
             u32 r = *(u32 *)q, x = W32(r, 12), k = 0; if (n == 48) { p->ok = p->still = 0; len_pic = 0; return; } while (k < nm && seen[k] != (x & 0xffff)) k++;
             if (k == nm) { if (nm == 48) { p->ok = p->still = 0; return; } seen[nm++] = x & 0xffff; u32 a = ((u32 *)W32(s, 248))[x & 0xffff]; memcpy(m[k], (void *)(a + 32), 64); mask[k] = *(u16 *)(a + 96); }
             u32 shape = W32(r, 4), g = W32(shape, 52), a = W32(shape, 56);
-            it[n++] = (Item){id, W32(r, 0), shape, W32(r, 8), x & 0xfe000000, ((u32 *)W32(s, 276))[x >> 16 & 0x1ff], k, W32(shape, 0), g, a, g ? W32(g, 0) : 0, a ? W32(a, 0) : 0};
+            it[n++] = (Item){id, W32(r, 0), shape, W32(l, 12) ? W32(r, 8) : 0 /* lists that are not sorted leave it as it was */, x & 0xfe000000, ((u32 *)W32(s, 276))[x >> 16 & 0x1ff], k, W32(shape, 0), g, a, g ? W32(g, 0) : 0, a ? W32(a, 0) : 0};
         } part_len[id] = e - W32(l, 0); }
-    same = p->ok && n == p->n && nm == p->nm && !memcmp(it, p->it, n * sizeof *it); p->visits++; p->still++; if (!same) { p->other++; p->still = 0; } else if (memcmp(m, p->m, nm * 64)) { p->moved++; p->still = 0; }
+    same = p->ok && n == p->n && nm == p->nm && !memcmp(it, p->it, n * sizeof *it); p->visits++; p->still++;
+    if (!same) { u32 w = 0; if (n != p->n) w = 0; else for (u32 i = 0; i < n && !w; i++) { const Item *a = it + i, *b = p->it + i; w = a->list != b->list ? 1 : a->shape != b->shape ? 2 : a->state != b->state ? 3 : a->depth != b->depth ? 4 : a->geo != b->geo ? 5 : a->mat != b->mat ? 6 : a->m != b->m || a->view != b->view || a->top != b->top ? 7 : 0; } p->why[w]++; }
+    if (!same) { p->other++; p->still = 0; } else if (memcmp(m, p->m, nm * 64)) { p->moved++; p->still = 0; }
     memcpy(p->it, it, n * sizeof *it); memcpy(p->m, m, nm * 64); memcpy(p->mask, mask, nm * 4); p->n = n; p->nm = nm; p->ok = 1;
 }
 void parts_report(void) {
     extern void say(const char *, ...); if (!parts) return; say("parts: %u rested, %u changed meanwhile (shapes, matrices, us; of 100 visits: moved, other shapes):", (unsigned)n_part_rests, (unsigned)n_part_lost); n_part_rests = n_part_lost = 0;
-    for (int i = 0; i < NPART; i++) { Part *p = parts + i; if (p->visits && (p->n || !p->ok)) say(" %d:%u visits,%u,%u,%u;%u,%u%s", i + FIRST_PART, (unsigned)p->visits, (unsigned)p->n, (unsigned)p->nm, (unsigned)(p->us / p->visits), (unsigned)(p->moved * 100 / p->visits), (unsigned)(p->other * 100 / p->visits), p->ok ? "" : "!"); p->visits = p->moved = p->other = p->us = 0; } say("\n");
+    for (int i = 0, k = 0; i < NPART; i++) { Part *p = parts + i; if (p->visits && (p->n || !p->ok || p->other)) { say("%s %d:%u visits,%u,%u,%u;%u,%u%s", k++ % 3 ? "" : "\n  PART", i + FIRST_PART, (unsigned)p->visits, (unsigned)p->n, (unsigned)p->nm, (unsigned)(p->us / p->visits), (unsigned)(p->moved * 100 / p->visits), (unsigned)(p->other * 100 / p->visits), p->ok ? "" : "!");
+        if (p->other) { say(" ("); for (int j = 0; j < 8; j++) say("%s%u", j ? " " : "", (unsigned)p->why[j]); say(")"); } } p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } say("\n");
 }
 /* A part whose last visits all gave the same is visited in every 4th picture only; in between its entries are made from the notes. The shapes are looked at first:
    the game may have freed them (then their table of functions is another one). slow.txt with 436ba0: no rests. */
@@ -350,7 +353,7 @@ u32 n_scene(u32 s, u32 root) {
 }
 u32 n_balls(u32 s, u32 root) { if (part_rests(part_of(root) - FIRST_PART)) return 0; return n_scene(s, root); }                /* 42e180 */
 u32 n_view(u32 s, u32 root) {                                  /* 436ba0 */
-    u32 part = part_of(root); if (part == 4) { u32 b = W32(s, 244), at = b ? W32(b, 12) : 0, r = n_scene(s, root); if (W32(s, 244) != b || (b && W32(b, 12) != at)) ground_pic = pic_no; return r; }
+    u32 part = part_of(root); if (part == 4) { u32 b = W32(s, 244), at = b ? W32(b, 12) : 0, r = n_scene(s, root); if (W32(s, 244) != b || (b && W32(b, 12) != at)) { static int first; if (!first++ && parts) for (int i = 0; i < NPART; i++) { Part *p = parts + i; p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } ground_pic = pic_no; } return r; }
     if (part < FIRST_PART || part >= FIRST_PART + NPART) return n_scene(s, root);
     if (!parts) { extern void *gx_memory(u32); parts = gx_memory(NPART * sizeof *parts); if (!parts) return n_scene(s, root); memset(parts, 0, NPART * sizeof *parts); } Part *p = parts + part - FIRST_PART;
     if (part_rests(part - FIRST_PART)) { if (part_again(s, p)) { n_part_rests++; len_pic = 0; return 0; } n_part_lost++; p->still = 0; }
