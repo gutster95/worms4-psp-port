@@ -65,11 +65,12 @@ static void clock_up(void) {
     u32 was = sctrlHENGetSpeed(); if (was > 333) { say("clock: %u MHz already, %d asked for\n", (unsigned)was, mhz); return; }
     scePowerSetClockFrequency(333, 333, 166); if (mhz > 333) { sctrlHENSetSpeed(mhz, mhz / 2); sceKernelDelayThread(100000); } say("clock: %u MHz, before %u, %d asked for\n", (unsigned)sctrlHENGetSpeed(), (unsigned)was, mhz);
 }
+static int stop_asked(void) { char s[160]; snprintf(s, sizeof s, "%s/stop.txt", home); SceUID o = sceIoOpen(s, PSP_O_RDONLY, 0); if (o < 0) return 0; sceIoClose(o); return 1; }      /* stop.txt: ends a run of more than 15 minutes cleanly */
 int main(void) {
     getcwd(home, sizeof home);
     SceUID m = sceKernelAllocPartitionMemory(2, "w4", PSP_SMEM_Addr, HOT + HOT_SIZE - BASE, (void *)BASE);   /* first of all: the heap goes behind it */
     if (m >= 0) trace_memory();
-    out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); wd_report = report; { SceUID w = sceIoOpen("seconds.txt", PSP_O_RDONLY, 0); char t[8] = {0}; int k = 5; if (w >= 0) { sceIoRead(w, t, 7); sceIoClose(w); sscanf(t, "%d", &k); } watchdog(k, out); } clock_up();
+    out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); wd_report = report; wd_asked = stop_asked; { SceUID w = sceIoOpen("seconds.txt", PSP_O_RDONLY, 0); char t[8] = {0}; int k = 5; if (w >= 0) { sceIoRead(w, t, 7); sceIoClose(w); sscanf(t, "%d", &k); } watchdog(k, out); } clock_up();
     { SceUID t = sceKernelCreateThread("exit", exit_thread, 0x11, 0x2000, THREAD_ATTR_USER, 0); if (t >= 0) sceKernelStartThread(t, 0, 0); }
     say("free %u\n", (unsigned)sceKernelMaxFreeMemSize());
     if (m < 0) { say("no memory %08x\n", m); finish(); }

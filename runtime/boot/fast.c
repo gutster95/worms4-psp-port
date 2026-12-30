@@ -162,10 +162,48 @@ u32 n_bounds(u32 vis, u32 node) {                                               
     for (int i = 0; i < 4; i++) ((u32 *)(node + 20))[i] = w[i]; node_call(s, (u32)c, VT(s, 68)); if (W32(s, 88) & 8) W32(node, 40) = 0; return 0;
 }
 
+extern u32 node_call(u32 a, u32 b, u32 fn), hot_addr(u32 a);
+/* 58c3f0(queues, number, now): the scheduler of the game logic. A queue is {events, finished ids, table}; events {id, time} are sorted by time, then by the
+   name of the task's class, then by the task's number. The earliest event that is due is taken out, its task runs and says when it wants to run
+   again: 0 = finished, -1 = not at all. The original fetched both names through six calls for every comparison; a class keeps its name, so it is
+   remembered by the table of virtual functions. EXTRA=-DSCHEDTEST compares every remembered name with a fetched one. */
+u32 n_events, n_names; static u32 h_alloc, h_alloc2, h_free;
+#define MANAGER G32(0x805b1c)
+static u32 task_of(u32 id) { if (id == ~0u) return 0; u32 e = W32(W32(MANAGER, 28), 0) + (id & 0xfff) * 36; return W32(e, 20) == id ? W32(e, 12) : 0; }
+static const char *name_fetch(u32 task) { u32 k = node_call(task, 0, VT(task, 20)); return *(const char **)node_call(k, 0, VT(k, 24)); }
+static const char *name_of(u32 task) {
+    static struct { u32 vt; const char *name; } known[256]; u32 vt = W32(task, 0), h = (vt >> 3 ^ vt >> 10) & 255; if (known[h].vt != vt) { n_names++; known[h].name = name_fetch(task); known[h].vt = vt; }
+#ifdef SCHEDTEST
+    { extern void say(const char *, ...); static u32 n, bad; const char *r = name_fetch(task); n++; if (r != known[h].name && bad++ < 10) say("SCHED: name %s, remembered %s\n", r, known[h].name); if (n % 20000 == 0) say("SCHED: %u names, %u wrong\n", (unsigned)n, (unsigned)bad); }
+#endif
+    return known[h].name;
+}
+static int event_before(u32 id, u32 time, const u32 *e) {
+    if (time != e[1]) return time < e[1]; u32 a = task_of(id), b = task_of(e[0]); if (!a) return 0; if (!b) return 1;
+    if (W32(a, 0) != W32(b, 0)) { const char *x = name_of(a), *y = name_of(b); int c = x == y ? 0 : strcmp(x, y); if (c) return c < 0; } return W32(a, 24) < W32(b, 24);
+}
+/* room for one more at the end of a vector {begin, end, ?, limit}: twice the size, as the original */
+static void vec_grow(u32 *v, u32 size) {
+    if (v[1] != v[3]) return; if (!h_free) { h_alloc = hot_addr(0x4f6430); h_alloc2 = hot_addr(0x563758); h_free = hot_addr(0x4f42b8); }
+    u32 used = v[1] - v[0], bytes = used ? used * 2 : size, n = node_call(bytes, 0, h_alloc); if (!n) n = node_call(bytes, 0, h_alloc2); if (used) memcpy((void *)n, (void *)v[0], used); if (v[0]) node_call(v[0], 0, h_free); v[0] = n; v[1] = n + used; v[3] = n + bytes;
+}
+void n_schedule(u32 *queues, u32 number, u32 now) {
+    B8(0x6fb4c8 + D, 0) = 1;
+    while (!B8(MANAGER, 56)) {
+        u32 best = ~0u, *q = 0; for (u32 i = 0; i < number; i++) { const u32 *v = (u32 *)queues[3 * i]; if (v[0] == v[1]) continue; u32 t = W32(v[0], 4); if (t <= now && t < best) { best = t; q = queues + 3 * i; } }
+        if (!q) return; u32 *v = (u32 *)q[0], id = W32(v[0], 0), time = W32(v[0], 4), rest = v[1] - v[0] - 8; if (rest) memmove((void *)v[0], (void *)(v[0] + 8), rest); v[1] -= 8;
+        u32 tab = q[2], e = id == ~0u ? 0 : W32(tab, 0) + (id & 0xfff) * 36; if (!e || W32(e, 20) != id) continue;
+        u32 task = W32(e, 12); W32(tab, 36) = time; W32(MANAGER, 52) = time; n_events++; u32 dt = node_call(task, time, VT(task, 32));
+        if (B8(MANAGER, 56)) { now = time; W32(q[2], 32) = time; W32(MANAGER, 48) = time; }
+        if (!dt) { v = (u32 *)q[1]; vec_grow(v, 4); W32(v[1], 0) = id; v[1] += 4; continue; } if (dt == ~0u) continue;
+        time += dt; u32 lo = 0, hi = (v[1] - v[0]) >> 3; const u32 *ev = (const u32 *)v[0]; while (lo < hi) { u32 mid = (lo + hi) >> 1; if (event_before(id, time, ev + 2 * mid)) hi = mid; else lo = mid + 1; }
+        vec_grow(v, 8); u32 at = v[0] + 8 * lo; if (v[1] != at) memmove((void *)(at + 8), (void *)at, v[1] - at); W32(at, 0) = id; W32(at, 4) = time; v[1] += 8;
+    }
+}
 /* 3f0430(figure, seconds): the figure's time goes on, then its animation puts every bone in place. About 43 figures in a match, most of them not in view
    (trees, crates, parts of the menus): those are posed every 4th picture only, their time goes on. The time is absolute, so nothing is lost.
    Never twice a picture. slow.txt with 3f0430: as in the original. */
-extern u32 node_call(u32 a, u32 b, u32 fn), hot_addr(u32 a); extern u32 node_callf(u32 a, u32 b, u32 fn, float x); u32 n_poses, n_poses_saved;
+extern u32 node_callf(u32 a, u32 b, u32 fn, float x); u32 n_poses, n_poses_saved;
 u32 n_figure(u32 me, float dt) {
     static u32 h_bone; float t = *(float *)(me + 200) += dt; u32 node = W32(me, 120); n_poses++; if (!h_bone) h_bone = hot_addr(0x3e4878);
     if (FIG(node)->node == node && FIG(node)->me == me) { u32 age = pic_no - FIG(node)->posed; if (!age || (pic_no - FIG(node)->pic > 1 && age < 4)) { n_poses_saved++; return 0; } }

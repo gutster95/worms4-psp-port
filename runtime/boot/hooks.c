@@ -183,9 +183,9 @@ void dbl_test(void) {
 static const struct { u32 a; void *to; } direct[] = { DOUBLES {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset},
     {0x47c758, sal_deliver}, {0x4bf5f0, d_open}, {0x4bf678, d_close}, {0x4beaa8, d_read}, {0x4bf6f0, d_seek}, {0x4bf7f0, d_tell} };   /* the sound library's file access */
 /* fast.c, entered like the C library; "slow.txt" can leave them out */
-extern void n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_figure(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void);
+extern void n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_figure(void), n_schedule(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void);
 static const struct { u32 a; void *to; } quick[] = { {0x1df4f0, n_ray}, {0x473dd0, n_mapat}, {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds}, {0x1c6230, n_height}, {0x1c6800, n_parabola}, {0x3cabc0, n_shape},
-    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x3cbeb0, n_direct}, {0x3f0430, n_figure} };
+    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x3cbeb0, n_direct}, {0x3f0430, n_figure}, {0x58c3f0, n_schedule} };
 /* Observers: run before the original function, which then continues normally (its first two instructions must not branch). */
 static void o_alloc(Frame *f, Ctx *c) {                        /* 4f4080: allocate(size, alignment, ...) */
     if (f->r[5] > 0x10000 || f->r[4] > 0x1000000) { say("strange allocation: size %x alignment %x\n", (unsigned)f->r[4], (unsigned)f->r[5]); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }
@@ -248,7 +248,7 @@ static void o_g0(Frame *f, Ctx *c) { gfx_no = ++gfx[0]; gx_begin(f, c); } static
 static void o_g3(Frame *f, Ctx *c) { kicks[gfx[3]++ & 15] = sceKernelGetSystemTimeLow(); } static void o_g4(Frame *f, Ctx *c) { gfx[4]++; } static void o_g5(Frame *f, Ctx *c) { gfx[5]++; if (0) say("object draw %u vertices of %.40s, ra %x\n", (unsigned)f->r[5], f->r[4] > BASE && !outside(f->r[4]) ? (char *)f->r[4] : "?", (unsigned)(f->r[31] - D)); }
 extern u32 tiny_hist[8], tiny_n;
 extern u32 n_queued, n_queue_slow, n_resting, n_spheres;
-void gfx_report(void) { extern u32 n_rays, n_rays_saved, n_poses, n_poses_saved; gx_report(); say("figures: %u poses, %u not needed\n", (unsigned)n_poses, (unsigned)n_poses_saved); say("rays: %u, %u of the camera not needed\n", (unsigned)n_rays, (unsigned)n_rays_saved); say("spheres of groups %u, %u of them at rest; queue %u, %u by the original\n", (unsigned)n_spheres, (unsigned)n_resting, (unsigned)n_queued, (unsigned)n_queue_slow); say("left out as too small: %u; radius in pixels, up to 1 2 4 8 16 32 64, more:", (unsigned)tiny_n); for (int i = 0; i < 8; i++) say(" %u", (unsigned)tiny_hist[i]); say("\n"); say("graphics: begin list %u, end list %u, state %u, kick %u, texture %u, draw %u; ms between kicks:", (unsigned)gfx[0], (unsigned)gfx[1], (unsigned)gfx[2], (unsigned)gfx[3], (unsigned)gfx[4], (unsigned)gfx[5]);
+void gfx_report(void) { extern u32 n_rays, n_rays_saved, n_poses, n_poses_saved, n_events, n_names; gx_report(); say("scheduler: %u tasks run, %u names fetched\n", (unsigned)n_events, (unsigned)n_names); say("figures: %u poses, %u not needed\n", (unsigned)n_poses, (unsigned)n_poses_saved); say("rays: %u, %u of the camera not needed\n", (unsigned)n_rays, (unsigned)n_rays_saved); say("spheres of groups %u, %u of them at rest; queue %u, %u by the original\n", (unsigned)n_spheres, (unsigned)n_resting, (unsigned)n_queued, (unsigned)n_queue_slow); say("left out as too small: %u; radius in pixels, up to 1 2 4 8 16 32 64, more:", (unsigned)tiny_n); for (int i = 0; i < 8; i++) say(" %u", (unsigned)tiny_hist[i]); say("\n"); say("graphics: begin list %u, end list %u, state %u, kick %u, texture %u, draw %u; ms between kicks:", (unsigned)gfx[0], (unsigned)gfx[1], (unsigned)gfx[2], (unsigned)gfx[3], (unsigned)gfx[4], (unsigned)gfx[5]);
     for (u32 i = gfx[3] > 15 ? gfx[3] - 15 : 1; i < gfx[3]; i++) say(" %u", (unsigned)(kicks[i & 15] - kicks[(i - 1) & 15]) / 1000); say("\n"); }
 static void o_hud(Frame *f, Ctx *c) { static int n; u32 h = f->r[19], a = *(u32 *)(h + 204); u32 *v = outside(a) ? 0 : *(u32 **)a; if (n++ < 5 || !v || !v[10]) { say("object hud %08x vtable %08x: +200 %08x +204 %08x vtable %08x entry %08x\n", (unsigned)h, (unsigned)*(u32 *)h, (unsigned)*(u32 *)(h + 200), (unsigned)a, (unsigned)v, v && (u32)v > BASE ? (unsigned)v[10] : 0); for (int i = 0; i < 64; i++) say("%s%08x", i % 8 ? " " : "\nobject ", (unsigned)((u32 *)h)[i]); say("\n"); } }
 static void o_worm(Frame *f, Ctx *c) { u8 *w = (u8 *)f->r[2]; say("object worm %u at %08x:", (unsigned)f->r[19], (unsigned)w); if (!outside((u32)w)) for (int i = 288; i < 308; i++) say(" %02x", w[i]); say("\n"); }
@@ -288,7 +288,10 @@ u32 hot_addr(u32 a) { return moved(a) + D; }
    per picture; the call chain of one of them after the other. */
 #define NT 400
 static struct { u32 a, us, n, deep; } tm[NT]; static u32 ntm, tm_ra[256], tm_id[256], tm_t[256], tm_d, tm_chain = ~0u, tm_said[NT]; extern void o_time(void), time_exit(void);
+/* "args.txt": one of the timed functions; its time is split by its second argument (the root of the scene for 436ba0 and 42e180) */
+static struct { u32 key, us, n; } by_arg[128]; static u32 arg_fn, tm_key[256];
 void time_enter(Frame *f, Ctx *c, u32 i) {
+    tm_key[tm_d] = tm[i].a == arg_fn ? f->r[5] : 0;
     if (i == tm_chain && tm_said[i] < 2) { tm_chain = ~0u; tm_said[i]++; say("%06x", (unsigned)tm[i].a); backtrace(f->r[29], f->r[31]); }
     tm_ra[tm_d] = f->r[31]; tm_id[tm_d] = i; tm[i].n++; tm[i].deep++; f->r[31] = (u32)time_exit; tm_t[tm_d++] = sceKernelGetSystemTimeLow();
 }
@@ -298,9 +301,10 @@ void kid_enter(Frame *f, Ctx *c, u32 to) {
     static struct { u32 to, i; } memo[1024]; u32 h = to >> 2 & 1023, i = 0; if (memo[h].to == to) { time_enter(f, c, memo[h].i); return; }
     u32 a = original(to - D); while (i < ntm && tm[i].a != a) i++; if (i == ntm) { if (ntm == NT) i = 0; else tm[ntm++].a = a; } memo[h].to = to; memo[h].i = i; time_enter(f, c, i);
 }
-u32 time_leave(void) { u32 t = sceKernelGetSystemTimeLow(), i = tm_id[--tm_d]; if (!--tm[i].deep) tm[i].us += t - tm_t[tm_d]; return tm_ra[tm_d]; }
+u32 time_leave(void) { u32 t = sceKernelGetSystemTimeLow(), i = tm_id[--tm_d]; if (tm_key[tm_d]) { u32 k = 0; while (k < 127 && by_arg[k].key && by_arg[k].key != tm_key[tm_d]) k++; by_arg[k].key = tm_key[tm_d]; by_arg[k].us += t - tm_t[tm_d]; by_arg[k].n++; } if (!--tm[i].deep) tm[i].us += t - tm_t[tm_d]; return tm_ra[tm_d]; }
 void time_report(u32 pictures) {
     static u32 turn; if (!ntm) return; say("times:"); if (ntm == NT) say(" (list full)"); for (u32 i = 0; i < ntm; i++) { u32 v = tm[i].us / pictures; if (v < 20) { tm[i].us = tm[i].n = 0; continue; } say(" %06x %u.%02u ms (%u)", (unsigned)tm[i].a, (unsigned)v / 1000, (unsigned)v % 1000 / 10, (unsigned)(tm[i].n / pictures)); tm[i].us = tm[i].n = 0; } say("\n"); tm_chain = turn++ % ntm;
+    if (arg_fn) { say("by argument %06x:", (unsigned)arg_fn); for (int j = 0; j < 16; j++) { u32 b = 0; for (u32 k = 1; k < 128; k++) if (by_arg[k].us > by_arg[b].us) b = k; if (!by_arg[b].us) break; say(" %08x/%u %u us (%u)", (unsigned)by_arg[b].key, *(u16 *)(by_arg[b].key + 6), (unsigned)(by_arg[b].us / pictures), (unsigned)(by_arg[b].n / pictures)); by_arg[b].us = 0; } memset(by_arg, 0, sizeof by_arg); say("\n"); }
 }
 void hooks_install(void) {
     { extern void fast_init(void); fast_init(); }
@@ -328,6 +332,7 @@ void hooks_install(void) {
         for (char *q = t; *q && ntm < NT;) { char *e; u32 a = strtoul(q, &e, 16); if (e == q) break; q = e; tm[ntm].a = a; u32 *w = (u32 *)(moved(a) + D); int j0 = w[0] >> 26 == 2, j1 = w[1] >> 26 == 2, k = j0 ? 2 : j1 ? 3 : 2; u32 o3[3] = {w[0], w[1], w[2]}; { int bad = 0; for (int i = 0; i < k; i++) { u32 o = o3[i] >> 26; if (!(i == 0 && j0) && !(i == 1 && (j0 || j1)) && ((o >= 4 && o <= 7) || (o >= 20 && o <= 23) || o == 1 || (o3[i] & 0xfc00003e) == 8 || (o == 17 && (o3[i] >> 21 & 31) == 8))) bad = 1; } if (bad) { say("%06x starts with a branch, not timed\n", (unsigned)a); continue; } }
             w[0] = 2u << 26 | ((u32)p >> 2 & 0x3ffffff); w[1] = 0; u32 back = (u32)(p + 7);
             *p++ = 0x3c190000 | back >> 16; *p++ = 0x37390000 | (back & 0xffff); AT(o_time); JUMP(obs_tramp); *p++ = 0x24180000 | ntm++; *p++ = 0; for (int i = 0; i < k; i++) *p++ = o3[i]; if (!j0 && !j1) { JUMP(w + 2); *p++ = 0; } } }
+    { SceUID o = sceIoOpen("args.txt", PSP_O_RDONLY, 0); char t[12] = {0}; if (o >= 0) { sceIoRead(o, t, 11); sceIoClose(o); arg_fn = strtoul(t, 0, 16); } }
     { extern int rays_all; SceUID o = sceIoOpen("rays.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoClose(o); rays_all = 1; } }
     { SceUID o = sceIoOpen("kids.txt", PSP_O_RDONLY, 0); static char t[800]; int seen = 0, lost = 0; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }
         for (char *q = t; *q;) { char *e; u32 a = strtoul(q, &e, 16), b; if (e == q) break; b = strtoul(e, &q, 16); b = moved_end(a, b); a = moved(a);
