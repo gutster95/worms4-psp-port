@@ -118,3 +118,76 @@ u32 n_bounds(u32 vis, u32 node) {                                               
     for (; q != e; q++) { u32 r = visit(vis, *q, tbl); if ((s32)r < 0) return r; n_union(c, c, (float *)(s + 44)); }
     for (int i = 0; i < 4; i++) ((u32 *)(node + 20))[i] = w[i]; node_call(s, (u32)c, VT(s, 68)); if (W32(s, 88) & 8) W32(node, 40) = 0; return 0;
 }
+
+/* ---------- height field of the land ---------- */
+/* what the original keeps in globals: iterator into the heights, fractions and index of the cell, for the point just tested and the one before */
+typedef struct { u32 it, base, count; float fx, fz; u32 idx; } Cell;
+typedef struct { const float *h, *top, *bottom; int w, n, holes; float wx, wz; u32 base, count; Cell cur; int ix, iz; float height; } Land;
+static void land_open(Land *l, u32 o) {
+    l->base = *(u32 *)(o + 44); l->count = *(u32 *)(o + 48); l->h = (const float *)l->base; l->top = *(const float **)(o + 56); l->n = *(int *)(o + 60); l->bottom = *(const float **)(o + 68);
+    l->w = G32(0x5b7e3c); l->wx = (float)(l->w - 1); l->wz = (float)((int)G32(0x5b7e40) - 1); l->holes = *(u8 *)(0x5b80c6 + D);
+    l->cur = (Cell){G32(0x989470), G32(0x989474), G32(0x989478), GF(0x80a6d8), GF(0x80a6dc), G32(0x80a6e0)}; l->ix = G32(0x8061f8); l->iz = G32(0x8061fc); l->height = GF(0x806200);
+}
+static void land_close(const Land *l) {
+    G32(0x989470) = l->cur.it; G32(0x989474) = l->cur.base; G32(0x989478) = l->cur.count; GF(0x80a6d8) = l->cur.fx; GF(0x80a6dc) = l->cur.fz; G32(0x80a6e0) = l->cur.idx; G32(0x8061f8) = l->ix; G32(0x8061fc) = l->iz; GF(0x806200) = l->height;
+}
+static inline int land_below(Land *l, float x, float y, float z) {      /* is the point (0..1 in x and z) below the surface? */
+    if (1.0f <= x || 1.0f <= z) return 0;
+    float gz = z * l->wz, gx = x * l->wx; int iz = (int)gz, ix = (int)gx, i = iz * l->w + ix; float fz = gz - (float)iz, fx = gx - (float)ix;
+    l->cur = (Cell){l->base + i * 4, l->base, l->count, fx, fz, i}; l->ix = ix; l->iz = iz;
+    if ((u32)i >= (u32)l->n) return 0;                                  /* the original only complains about it */
+    if (l->top[i] == 0 && !l->holes) return 0;
+    if (l->top[i] <= y) return 0;
+    if (y < l->bottom[i]) return 1;
+    const float *a = l->h + i, *b = a + l->w; float ux = 1.0f - fx, uz = 1.0f - fz; l->height = (a[0] * ux + a[1] * fx) * uz + (b[0] * ux + b[1] * fx) * fz;
+    return y < l->height;
+}
+/* 1c6230(land, point) */
+u32 n_height(u32 o, const float *p) { Land l; land_open(&l, o); u32 r = land_below(&l, p[0], p[1], p[2]); land_close(&l); return r; }
+/* 1c94a0: both times at which a t^2 + b t + c = 0, -1 if there is none; the lower one is the result */
+static void roots(float *o, float c, float b, float a) {
+    if (fabsf(a) < 1.00000001e-7f) { o[0] = b == 0 ? -1.0f : -c / b; o[1] = -1.0f; return; }
+    float d = b * b - a * c * 4.0f, e = a * 2.0f; if (d < 0) { o[0] = o[1] = -1.0f; return; }
+    d = sqrtf(d); o[1] = (-b + d) / e; o[0] = (-b - d) / e;
+}
+/* 1c6800(land): the flying object at P with speed V and acceleration A against the height field, up to the present end of the time */
+u32 n_parabola(u32 o) {
+    static const u8 sides[13] = {1, 1, 0x20, 0x20, 4, 4, 2, 2, 0x10, 0x10, 8, 8, 0};
+    if (*(u8 *)(o + 120) & 1) return 0;
+    const float *P = &GF(0x987858), *V = &GF(0x987868), *G = &GF(0x989490), *lo = &GF(0x987538), *hi = &GF(0x989460), *size = (const float *)(o + 100); float tick = GF(0x806218), end = (float)(int)G32(0x80621c) * tick, step = size[3];
+    float a[3], p[3], v[3], q[3], t[13]; u8 side[13]; int i, k, sorted; const float low = -5000.0f;
+    for (i = 0; i < 3; i++) { a[i] = G[i] * 0.5f; p[i] = (P[i] - lo[i]) / size[i]; v[i] = V[i] / size[i]; q[i] = a[i] / size[i]; }
+    u32 in = (lo[0] <= P[0]) | (low <= P[1]) << 5 | (lo[2] <= P[2]) << 2 | (P[0] <= hi[0]) << 1 | (P[1] <= hi[1]) << 4 | (P[2] <= hi[2]) << 3;
+    roots(t, P[0] - lo[0], V[0], a[0]); roots(t + 2, P[1] - low, V[1], a[1]); roots(t + 4, P[2] - lo[2], V[2], a[2]);
+    roots(t + 6, P[0] - hi[0], V[0], a[0]); roots(t + 8, P[1] - hi[1], V[1], a[1]); roots(t + 10, P[2] - hi[2], V[2], a[2]); t[12] = end; memcpy(side, sides, 13);
+    do { sorted = 1; for (i = 0; i < 12; i++) { s32 x, y; memcpy(&x, t + i, 4); memcpy(&y, t + i + 1, 4); if (y < x) { float f = t[i]; t[i] = t[i + 1]; t[i + 1] = f; u8 s = side[i]; side[i] = side[i + 1]; side[i + 1] = s; sorted = 0; } } } while (!sorted);
+    float now = 0, was = 0; for (k = 0; k < 13 && t[k] < 0; k++); if (!(now < end) || k == 13) return 0;
+    Land l; land_open(&l, o); Cell old = {G32(0x989480), G32(0x989484), G32(0x989488), GF(0x80a6e4), GF(0x80a6e8), G32(0x80a6ec)}; float x[3], h[3], b[3]; u32 r = 0;
+#define AT(z, s) do { float s2 = (s) * (s); z[0] = p[0] + v[0] * (s) + q[0] * s2; z[1] = p[1] + v[1] * (s) + q[1] * s2; z[2] = p[2] + v[2] * (s) + q[2] * s2; } while (0)
+    while (now < end) {
+        if (in == 63) { now -= step * 0.05f; if (now < 0) now = 0; was = now; int last = 0;
+            if (now <= t[k]) do {
+                AT(x, now); if (land_below(&l, x[0], x[1], x[2])) goto hit;
+                old = l.cur; was = now; now += step; if (end <= now) { if (last) last = 0; else { now = end; last = 1; } }
+            } while (now <= t[k] || last); }
+        do { in ^= side[k]; now = t[k]; k++; } while (k < 13 && t[k] <= now);
+        if (k == 13) break;
+    }
+    goto out;
+hit:
+    memcpy(h, x, 12);
+    if (0 < now && *(u8 *)(0x806220 + D)) {
+        was = now - step; if (was < 0) was = 0; AT(b, was); float late = now;
+        for (i = 0; i < 5; i++) { now = (was + late) * 0.5f; AT(x, now); if (land_below(&l, x[0], x[1], x[2])) { memcpy(h, x, 12); late = now; } else { old = l.cur; was = now; memcpy(b, x, 12); } }
+    } else { old = l.cur; *(u8 *)(0x806221 + D) = 1; memcpy(b, x, 12); }
+    if (was < 0) was = 0;
+    r = 1; float ticks = was / tick; u32 n = (int)ticks;
+    if (n < G32(0x805a34)) {
+        G32(0x805a34) = n; GF(0x80605c) = ticks; G32(0x80621c) = n; *(u16 *)(0x805a62 + D) = 0xffff; float s2 = was * was;
+        for (i = 0; i < 3; i++) { (&GF(0x9894a0))[i] = h[i]; (&GF(0x9894b0))[i] = b[i]; float d = a[i] * was; (&GF(0x9874b8))[i] = P[i] + V[i] * was + a[i] * s2; (&GF(0x9894c0))[i] = V[i] + (d + d); }
+        *(u8 *)(0x806222 + D) = l.iz; *(u8 *)(0x806223 + D) = l.ix; *(u8 *)(0x806224 + D) = 0;
+    }
+out:
+    land_close(&l); G32(0x989480) = old.it; G32(0x989484) = old.base; G32(0x989488) = old.count; GF(0x80a6e4) = old.fx; GF(0x80a6e8) = old.fz; G32(0x80a6ec) = old.idx;
+    return r;
+}

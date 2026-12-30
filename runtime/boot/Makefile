@@ -4,6 +4,9 @@ CFLAGS = -O2 -G0 -Wall
 ifdef TRACEC
 CFLAGS += -DTRACEC -fsanitize-coverage=trace-pc
 endif
+ifdef DRAWLOG
+CFLAGS += -DDRAWLOG
+endif
 BUILD_PRX = 1
 PSP_FW_VERSION = 660
 LIBS = -lpspgu -lpspctrl -lpspge -lpspdisplay -lpsppower -lm

@@ -47,3 +47,7 @@
   switch, VFPU registers). Now 2.5 ms between looks, 250 us only while DMA is going on. Same scenes on the PSP, both steps together:
   515 draws 10-11 -> 13-14 fps, 1190 draws 6-7 -> 8 fps.
 * Runs are not repeatable to the picture on the PSP; compare lines with the same number of draws.
+* Height field and flying objects against it (`1c6230`, `1c6800`) in C; pictures as before (at most 2 of 31 levels). Not yet timed on the PSP.
+* Drawing is about half of the time in the heaviest scene: 19 % building GE lists, 34 % scene tree and the game's render code.
+  `tools/analysis/draws.py` (build with `DRAWLOG=1`): of about 411 draws per picture 386 (94 %) are at rest with the same state, only the
+  camera moves; they come in runs of 33 on average. Plan: list building on the Media Engine, parts at rest without walking the tree.

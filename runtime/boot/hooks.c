@@ -119,8 +119,8 @@ static int n_memcmp(const void *a, const void *b, u32 n) { return memcmp(a, b, n
 static void *n_memchr(const void *a, int v, u32 n) { return memchr(a, v, n); }
 static const struct { u32 a; void *to; } direct[] = { {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset} };
 /* fast.c, entered like the C library; "slow.txt" can leave them out */
-extern void n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void);
-static const struct { u32 a; void *to; } quick[] = { {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds} };
+extern void n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void);
+static const struct { u32 a; void *to; } quick[] = { {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds}, {0x1c6230, n_height}, {0x1c6800, n_parabola} };
 /* Observers: run before the original function, which then continues normally (its first two instructions must not branch). */
 static void o_alloc(Frame *f, Ctx *c) {                        /* 4f4080: allocate(size, alignment, ...) */
     if (f->r[5] > 0x10000 || f->r[4] > 0x1000000) { say("strange allocation: size %x alignment %x\n", (unsigned)f->r[4], (unsigned)f->r[5]); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }

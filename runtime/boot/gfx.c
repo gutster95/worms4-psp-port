@@ -255,10 +255,18 @@ static int hidden(const float *lo, const float *hi) {
     for (int k = 0; k < 2; k++) for (int s = -1; s <= 1; s += 2) { float d = m[3][3] + s * m[3][k]; for (int i = 0; i < 3; i++) { float t = m[i][3] + s * m[i][k]; d += t * c[i] + fabsf(t) * e[i]; } if (d < 0) return 1; }
     float d = m[3][3]; for (int i = 0; i < 3; i++) d += m[i][3] * c[i] + fabsf(m[i][3]) * e[i]; return d < 0;
 }
+#ifdef DRAWLOG                                                 /* make DRAWLOG=1, PPSSPP only: every draw of 90 pictures -> draws.raw, tools/analysis/draws.py */
+typedef struct { u32 pc, pr, n, prim, fixed, state, node, pad; float m[16]; } DrawLog; static DrawLog dl[2048]; static u32 dl_n, dl_pic;
+static void draw_log(u32 pc, u32 pr, u32 n, u32 prim, u32 ra) { if (dl_n >= 2048) return; DrawLog *d = dl + dl_n++; u32 h = 0; for (int i = 0; i < 18; i++) h = (h ^ state[i]) * 0x01000193; *d = (DrawLog){pc, pr, n, prim, fixed_set, h, ra, 0}; memcpy(d->m, model, 64); }
+static void draw_log_end(void) { if (dl_n > 300 && dl_pic < 90) { static SceUID o = -1; if (o < 0) { extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/draws.raw", home); o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); } sceIoWrite(o, &dl_n, 4); sceIoWrite(o, dl, dl_n * sizeof *dl); if (++dl_pic == 90) { sceIoClose(o); say("draw log written\n"); } } dl_n = 0; }
+#endif
 u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primitive, first, count, saved list) */
     u32 prim = f->r[4], first = f->r[5], n = f->r[6], fmt = G32(0x6f6d10); Src q = {(u8 *)G32(0x6f6d14), (u8 *)G32(0x6f6d18), (u8 *)G32(0x6f6d1c), (u8 *)G32(0x6f6d20)};
     q.ct = fmt >> 24 & 15; q.cn = fmt >> 28 & 15; q.tt = fmt >> 16 & 15; q.tn = fmt >> 20 & 15; q.rt = fmt >> 8 & 15; q.rn = fmt >> 12 & 15; q.nt = fmt & 15; q.nn = fmt >> 4 & 15;
     G32(0x6f6d10) = 0; cur_prim = prim; if (!in_frame || !state || !n || !q.cn) return 0; n_draw++; n_vert += n;
+#ifdef DRAWLOG
+    draw_log((u32)q.pc + first * 65536, (u32)q.pr, n, prim, f->r[31] - D);
+#endif
     q.lit = (state[6] & 2) && q.nn; q.sh = q.ct == 2; q.size = (q.lit ? 12 : 8) + (q.sh ? 8 : 12); int type = GU_TEXTURE_16BIT | GU_COLOR_8888 | (q.lit ? GU_NORMAL_8BIT : 0) | (q.sh ? GU_VERTEX_16BIT : GU_VERTEX_32BITF) | GU_TRANSFORM_3D;
     q.cs = q.ct == 2 ? q.cn * 2 : q.ct == 4 ? q.cn * 4 : q.cn; q.ts = q.tt == 2 ? q.tn * 2 : q.tt == 4 ? q.tn * 4 : q.tn; q.rs = q.rt == 4 ? q.rn * 4 : q.rn; q.ns = q.nt == 4 ? q.nn * 4 : q.nn;
     q.pc += first * q.cs; q.pt += first * q.ts; q.pr += first * q.rs; q.pn += first * q.ns; if (q.rn == 1) q.rs = 0;
@@ -360,7 +368,7 @@ static void fps_count(void) {
     if (fps_on < 0) { SceUID o = sceIoOpen("nofps.txt", PSP_O_RDONLY, 0); fps_on = o < 0; if (o >= 0) sceIoClose(o); fps_t0 = fps_last = now; }
     if (!n_draw) return;
     st_draw += n_draw; st_vert += n_vert; st_ge += ge_us; d = now - fps_last; fps_last = now; fps_n++; if (d > fps_worst) fps_worst = d;
-    if (now - fps_t0 >= 1000000) { fps_show = (fps_n * 1000000ull + (now - fps_t0) / 2) / (now - fps_t0); say("fps %u, longest %u ms, per picture: GE %u us, waited for it %u us, draws %u, vertices %u, converted %u, skinned %u\n", (unsigned)fps_show, (unsigned)(fps_worst + 500) / 1000, (unsigned)(st_ge / fps_n), (unsigned)(st_wait / fps_n), (unsigned)(st_draw / fps_n), (unsigned)(st_vert / fps_n), (unsigned)(st_new / fps_n), (unsigned)(st_skin / fps_n));  { extern void time_report(u32); time_report(fps_n); extern u32 n_trees, n_nodes; static u32 vb0; extern volatile u32 hw_vblanks; extern u32 hw_wakes, hw_dmas; say("  cpu %d MHz, per picture: %u collision queries, %u nodes, %u/10 vblanks; %u wakeups and %u DMA ends in the last second\n", scePowerGetCpuClockFrequencyInt(), (unsigned)(n_trees / fps_n), (unsigned)(n_nodes / fps_n), (unsigned)((hw_vblanks - vb0) * 10 / fps_n), (unsigned)hw_wakes, (unsigned)hw_dmas); hw_wakes = hw_dmas = 0; n_trees = n_nodes = 0; vb0 = hw_vblanks; } { extern void kernel_stacks(void); static int k; if (k++ % 4 == 0) kernel_stacks(); } st_ge = st_wait = st_draw = st_vert = st_new = st_skin = 0; fps_t0 = now; fps_n = fps_worst = 0; }
+    if (now - fps_t0 >= 1000000) { fps_show = (fps_n * 1000000ull + (now - fps_t0) / 2) / (now - fps_t0); say("fps %u, longest %u ms, per picture: GE %u us, waited for it %u us, draws %u, vertices %u, converted %u, skinned %u\n", (unsigned)fps_show, (unsigned)(fps_worst + 500) / 1000, (unsigned)(st_ge / fps_n), (unsigned)(st_wait / fps_n), (unsigned)(st_draw / fps_n), (unsigned)(st_vert / fps_n), (unsigned)(st_new / fps_n), (unsigned)(st_skin / fps_n));  { extern void time_report(u32); time_report(fps_n); extern u32 n_trees, n_nodes; static u32 vb0; extern volatile u32 hw_vblanks; extern u32 hw_wakes, hw_dmas; say("  cpu %d MHz, per picture: %u collision queries, %u nodes, %u/10 vblanks; %u wakeups and %u DMA ends in the last second\n", scePowerGetCpuClockFrequencyInt(), (unsigned)(n_trees / fps_n), (unsigned)(n_nodes / fps_n), (unsigned)((hw_vblanks - vb0) * 10 / fps_n), (unsigned)hw_wakes, (unsigned)hw_dmas); hw_wakes = hw_dmas = 0; { extern u32 sys_count[256], emu_n; static u32 was[256], en; say("  system calls per picture:"); for (int i = 0; i < 256; i++) { if (sys_count[i] - was[i] >= fps_n) say(" %d:%u", i, (unsigned)((sys_count[i] - was[i]) / fps_n)); was[i] = sys_count[i]; } say("; helper %u\n", (unsigned)((emu_n - en) / fps_n)); en = emu_n; } n_trees = n_nodes = 0; vb0 = hw_vblanks; } { extern void kernel_stacks(void); static int k; if (k++ % 4 == 0) kernel_stacks(); } st_ge = st_wait = st_draw = st_vert = st_new = st_skin = 0; fps_t0 = now; fps_n = fps_worst = 0; }
 }
 static void fps_draw(u32 offset) {
     static const u16 font[10] = {075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717};
@@ -374,6 +382,9 @@ void gx_end(Frame *f, Ctx *c) {
     if (wd_stop == 1) { wd_stop = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending between two pictures\n"); report_hang(); sceDisplayWaitVblankStart(); finish(); }
     if (!in_frame) return; in_frame = 0; fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; fps_draw((frame_no - 1) % 3 * FB_SIZE); sceDisplaySetFrameBuf((void *)(0x04000000 + (frame_no - 1) % 3 * FB_SIZE), 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); }
+#ifdef DRAWLOG
+    draw_log_end();
+#endif
     if (n_draw) { extern void trace_picture(u32); trace_picture(n_draw); }
     { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 60 == 0 && full >= 480 && full <= 1140) { last = full; sceDisplayWaitVblankStart(); shot(full / 60 - 7); } }
     sceKernelDcacheWritebackAll(); ge_start = sceKernelGetSystemTimeLow(); sceGuSendList(GU_TAIL, lists[frame_no & 1], 0); frame_no++; t_frame = sceKernelGetSystemTimeLow();
