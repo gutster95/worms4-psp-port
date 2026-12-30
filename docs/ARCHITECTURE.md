@@ -15,6 +15,13 @@ as native code; rare ones call the C helper `emu_run` through `emu_tramp`, which
 (`hot.bin`, loaded at 0x0aa50000). The old entries jump there and pointers in class and switch tables are changed. Functions
 that `hooks.c` names stay where they are. `tools/analysis/hot.py <samples>` makes the list from profiler samples.
 
+`live.py` (liveness of registers, their upper halves and upper 64 bits) lets the replacements in hot code use dead registers and drop
+results nobody reads. `layout.json` holds the pieces of code that ran in a trace and the order of the functions; the rest of each function
+lies outside of the hot area. `tools/run/layout_all.sh` makes it anew (trace in PPSSPP, `layout.c` searches with a simulation of the
+16 KB instruction cache that includes our own C code); do this after larger changes of our code or of `hot.txt`. `NOLIVE=1` and
+`NOLAYOUT=1` before `rebuild.sh` leave the steps out. `tests/diff.c` compares only registers that are still read (`live.bin`, written
+with `LIVEMASK=1`).
+
 ## Memory (PSP-3000, large memory mode)
 | Address | Content |
 |---|---|

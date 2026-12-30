@@ -5,7 +5,7 @@
 #define MAXH 16
 typedef struct { u32 fn, arg, gp; int dmac, cause, used; } Handler;
 static Handler hd[MAXH]; static u32 intc_on, dmac_on; static volatile int di; static Ctx hctx __attribute__((aligned(16)));
-volatile u32 hw_vblanks;
+volatile u32 hw_vblanks; u32 hw_wakes, hw_dmas;
 #define REG(a) (*(volatile u32 *)(FAKE_HW + (a)))                       /* 0x1000xxxx */
 #define GS_CSR (*(volatile u32 *)(FAKE_HW + 0x41000))                   /* 0x12001000 */
 int hw_add(int dmac, u32 cause, u32 fn, u32 arg, u32 gp) {
@@ -24,11 +24,11 @@ static void fire(int dmac, u32 cause) {
 }
 static int hw_thread(SceSize n, void *a) {
     static const u16 chcr[10] = {0x8000, 0x9000, 0xa000, 0xb000, 0xb400, 0xc000, 0xc400, 0xc800, 0xd000, 0xd400};
-    u32 last = sceDisplayGetVcount(); int late = 0; set_ctx(&hctx);
+    u32 last = sceDisplayGetVcount(); int late = 0, quick = 0; set_ctx(&hctx);
     for (;;) {
-        sceKernelDelayThread(250);
+        sceKernelDelayThread(quick ? 250 : 2500); hw_wakes++; if (quick) quick--;       /* waking up is dear: kernel, thread switch and VFPU registers push the game out of the caches */
         if (di) continue;                                               /* the game has interrupts switched off */
-        for (int i = 0; i < 10; i++) if (REG(chcr[i]) & 0x100) { REG(chcr[i]) &= ~0x100u; REG(chcr[i] + 0x20) = 0; fire(1, i); }
+        for (int i = 0; i < 10; i++) if (REG(chcr[i]) & 0x100) { REG(chcr[i]) &= ~0x100u; REG(chcr[i] + 0x20) = 0; fire(1, i); quick = 8; hw_dmas++; }
         u32 v = sceDisplayGetVcount(); if (v == last) continue;
         late += v - last; last = v; GS_CSR ^= 0x2000; GS_CSR |= 0xe;    /* field, FINISH, HSINT, VSINT */
         while (late > 0) { late--; hw_vblanks++; REG(0xf000) |= 0xc; fire(0, 2); fire(0, 3); }

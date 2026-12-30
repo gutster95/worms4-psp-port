@@ -13,6 +13,7 @@ typedef struct { u32 pc, r[32], h[32]; } Tr; static Tr *tr_[2]; static int nt[2]
 #define TN 60000
 #define HOTO 0x2250000u                              /* hot.bin of stage 3, in the original's address space */
 static u32 hotmap[0x90000 / 4];      /* new place -> original address */
+static u32 live[4872160 / 4];        /* live.bin: registers somebody still reads, the others may differ (hot code uses them as scratch registers) */
 static int failed; static char why[160];
 static int ptrmode; void *emu_ptr(u32 a) { u32 o = cur ? a - D : a; if (ptrmode && (o < 0x100000 || o >= MS - 16)) return M[cur] + 0x1620000 + (a & 0x7fff); if ((a >> 16) == (cur ? 1 : 0x7000)) return M[cur] + MS + (a & 0x3fff); if (o < 0x100000 || o >= MS) { if (!failed) snprintf(why, 160, "bad address %08x at pc %08x", a, cp); failed = 1; return M[cur] + MS + 0x4000; } return M[cur] + o; }
 static u32 sysc(Frame *f, Ctx *c, u32 pc) { if (getenv("FMT")) { u32 n = f->r[3]; u32 v = n == 62 ? 0x1500000 + (cur ? D : 0) : 1; f->r[2] = c->tag[2] = v; c->hi[2] = 0; return v; } snprintf(why, 160, "syscall %d at %x", (int)f->r[3], pc); failed = 1; return 0; }
@@ -106,7 +107,7 @@ static void ptr_test(u32 fn) {
         for (int y1 = 0; y1 < nt[1] && !bad; y1++) { Tr *b = &tr_[1][y1]; int z = x0; while (z < nt[0] && z < x0 + 400 && tr_[0][z].pc != b->pc) z++;
             if (z >= nt[0]) break;
             if (z >= x0 + 400) { bad = 1; snprintf(msg, 200, "path splits at %06x after %06x", b->pc, last); break; }
-            Tr *a = &tr_[0][z]; for (int q = 2; q < 31; q++) if (q != 26 && q != 27 && a->r[q] != norm(b->r[q]) && a->r[q] != b->r[q]) { bad = 1; snprintf(msg, 200, "r%d at %06x (after %06x): original %08x translated %08x", q, b->pc, last, a->r[q], b->r[q]); break; }
+            Tr *a = &tr_[0][z]; for (int q = 2; q < 31; q++) if (q != 26 && q != 27 && live[(b->pc - 0x100000) / 4 % (4872160 / 4)] >> q & 1 && a->r[q] != norm(b->r[q]) && a->r[q] != b->r[q]) { bad = 1; snprintf(msg, 200, "r%d at %06x (after %06x): original %08x translated %08x", q, b->pc, last, a->r[q], b->r[q]); break; }
             last = b->pc; x0 = z + 1; }
         if (!bad && nt[0] < TN && nt[1] < TN) for (u32 a = 0x1600000; a < 0x1630000; a += 4) { u32 v, w; memcpy(&v, M[0] + a, 4); memcpy(&w, M[1] + a, 4); if (v != w && v != norm(w)) { bad = 1; snprintf(msg, 200, "memory %06x: original %08x translated %08x", a, v, w); break; } }
         good += !bad; (void)where; }
@@ -115,7 +116,8 @@ static void ptr_test(u32 fn) {
 int main(int argc, char **v) {
     emu_syscall = sysc; emu_unknown = unk; int bad = 0;
     for (int i = 0; i < 2; i++) { M[i] = calloc(1, MS + 0x10000); ev[i] = malloc(200000 * sizeof(Ev)); tr_[i] = malloc(TN * sizeof(Tr)); }
-    load(v[1], M[0] + 0x100000, 0x1000); load(v[2], M[1] + 0x100000, 0); load(v[3], M[1] + 0x2000000, 0); { char h[300]; snprintf(h, 300, "%s", v[3]); char *e = strstr(h, "stubs.bin"); if (e) { strcpy(e, "hot.bin"); FILE *t = fopen(h, "rb"); if (t) { fclose(t); load(h, M[1] + HOTO, 0); strcpy(e, "hotmap.bin"); load(h, (uint8_t *)hotmap, 0); } } }
+    load(v[1], M[0] + 0x100000, 0x1000); load(v[2], M[1] + 0x100000, 0); load(v[3], M[1] + 0x2000000, 0); { char h[300]; snprintf(h, 300, "%s", v[3]); char *e = strstr(h, "stubs.bin"); if (e) { strcpy(e, "hot.bin"); FILE *t = fopen(h, "rb"); if (t) { fclose(t); load(h, M[1] + HOTO, 0); strcpy(e, "hotmap.bin"); load(h, (uint8_t *)hotmap, 0); }
+        memset(live, 0xff, sizeof live); strcpy(e, "live.bin"); if ((t = fopen(h, "rb"))) { fread(live, 1, sizeof live, t); fclose(t); } } }
     u32 tr = TRAMP; memcpy(M[1] + 0x2000000, &tr, 4);
     for (u32 a = 0x100000; a < 0x5a5800; a += 4) { u32 w; memcpy(&w, M[0] + a, 4); if (w >> 26 == 3) { u32 t = (w & 0x3ffffff) << 2; if (t >= 0x100000 && t < 0x5a5800) isfn[(t - 0x100000) / 4] = 1; } }
     if (getenv("PTR")) { for (int k = 4; k < argc; k++) ptr_test(strtoul(v[k], 0, 16)); return 0; }

@@ -26,6 +26,8 @@ for the PSP by a converter on the PC, 16:9.
 * `bash tools/run/diffcmp.sh`: original against translation on the PC for the functions in `build/funcs.txt`; compares the
   image in `build/before` with the new one and lists what got worse. About 270 of 929 differ in both because the test
   feeds garbage pointers.
+* `bash tools/run/layout_all.sh 60`: trace, search for the best order of the hot code, translate again (after larger changes)
+* `bash tools/run/ab.sh image`: pictures of the translation in `build/before` against the one in `build/stage1`
 * Inside WSL (`GT2PSPDev`, toolchain `/opt/pspdev`): `tools/run/ranges.sh <hex start>:<hex length>` prints original code
 
 `seconds.txt` (run time of the watchdog) and `keys.txt` (scripted buttons: picture, button mask, length) lie next to the

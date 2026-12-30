@@ -37,3 +37,13 @@
   the port ran 20 % too fast. Now the real time is passed (at most 40 ms), checked with the game's clock: 60 pictures at
   30 fps = 2 s. Budget: 40 ms per picture for the original's frame rate, 33.3 ms with 1.67 logic steps for 30 fps. Runs with
   `seed.txt` keep the fixed 40 ms.
+* Waiting for the screen was suspected as a hidden cost and ruled out: busy time equals picture time on the PSP.
+* A quarter of all time went into instructions only the translation had added, most of it copies of structures with 64 and 128-bit
+  registers. `live.py` finds out which registers and upper halves are still read: hot code 375 -> 321 KB (original 235 KB). Little gain
+  in fps by itself (memory wait rose from 51 to 55 %), so the instruction cache was next.
+* Trace of all code entered in two pictures (PPSSPP) and a cache simulation: 40,000 misses per picture, 15,800 without conflicts for the
+  same place in a set. Pieces that never ran moved away, order found by a search: 16,100 simulated. On the PSP about +1 fps.
+* The PSP still counted six times the simulated misses. A large part was our hardware thread, awake 4000 times a second (kernel, thread
+  switch, VFPU registers). Now 2.5 ms between looks, 250 us only while DMA is going on. Same scenes on the PSP, both steps together:
+  515 draws 10-11 -> 13-14 fps, 1190 draws 6-7 -> 8 fps.
+* Runs are not repeatable to the picture on the PSP; compare lines with the same number of draws.

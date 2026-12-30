@@ -29,15 +29,30 @@ static void report(void) {
 }
 void report_hang(void) { report(); }
 char home[128];
+/* trace.bin (TRACE=1 bash tools/run/rebuild.sh, PPSSPP only): code that notes every piece of hot code entered, for tools/analysis/icache.py */
+#define TR 0x0aae0000u
+#define TRBUF 0x0ab80000u
+#define TREND 0x0aec0000u
+static int tracing; static u32 tr_seen;
+static void trace_memory(void) { SceUID o = sceIoOpen("trace.bin", PSP_O_RDONLY, 0); if (o < 0) return; sceIoClose(o); tracing = sceKernelAllocPartitionMemory(2, "trace", PSP_SMEM_Addr, TREND - TR, (void *)TR) >= 0; }
+static void trace_load(void) { if (!tracing) return; memset((void *)TR, 0, TREND - TR); say("trace code %d bytes\n", load("trace.bin", TR)); ((u32 *)TRBUF)[0] = TRBUF + 16; }
+#ifdef TRACEC                                                 /* our own code too: make TRACEC=1, every piece calls this */
+__attribute__((no_sanitize_coverage)) void __sanitizer_cov_trace_pc(void) { u32 *b = (u32 *)TRBUF; if (!tracing || !b[1] || b[0] > TREND - 64) return; *(unsigned short *)b[0] = 0x8000 | ((u32)__builtin_return_address(0) - 0x08804000u) >> 3; b[0] += 2; }
+#endif
+void trace_picture(u32 draws) {                                  /* after every picture of the level: three of them are recorded */
+    u32 *b = (u32 *)TRBUF; if (!tracing) return; u32 n = tr_seen += draws > 300 || tr_seen >= 30;
+    if (n >= 30 && n <= 33) { b[2 + 0] = n; if (n == 30) b[1] = 2; else if (b[0] < TREND - 0x1c0000 && n < 33) { *(unsigned short *)b[0] = 0xffff; b[0] += 2; } else { b[1] = 0; char s[160]; snprintf(s, sizeof s, "%s/trace.raw", home); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, b + 4, b[0] - TRBUF - 16); sceIoClose(o); say("trace: %u entries\n", (unsigned)(b[0] - TRBUF - 16) / 2); tracing = 0; } }
+}
 int main(void) {
     getcwd(home, sizeof home);
     SceUID m = sceKernelAllocPartitionMemory(2, "w4", PSP_SMEM_Addr, HOT + HOT_SIZE - BASE, (void *)BASE);   /* first of all: the heap goes behind it */
+    if (m >= 0) trace_memory();
     out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); wd_report = report; { SceUID w = sceIoOpen("seconds.txt", PSP_O_RDONLY, 0); char t[8] = {0}; int k = 5; if (w >= 0) { sceIoRead(w, t, 7); sceIoClose(w); sscanf(t, "%d", &k); } watchdog(k, out); } scePowerSetClockFrequency(333, 333, 166);
     say("free %u\n", (unsigned)sceKernelMaxFreeMemSize());
     if (m < 0) { say("no memory %08x\n", m); finish(); }
     memset((void *)BASE, 0, HOT + HOT_SIZE - BASE);
     say("image %d stubs %d, left %u\n", load("image.bin", BASE), load("stubs.bin", STUBS) + load("hot.bin", HOT), (unsigned)sceKernelMaxFreeMemSize()); *(u32 *)STUBS = (u32)emu_tramp;
     { SceUID w = sceIoOpen("watch.txt", PSP_O_RDONLY, 0); char t[16] = {0}; unsigned a = 0; if (w >= 0) { sceIoRead(w, t, 15); sceIoClose(w); sscanf(t, "%x", &a); } if (a) { emu_watch_hit = watch_hit; emu_watch = (u32 *)(a + D); emu_watched = *emu_watch; } }
-    hooks_install(); emu_syscall = kernel_call; emu_unknown = unknown; emu_count = count; sceKernelDcacheWritebackInvalidateAll(); sceKernelIcacheInvalidateAll();
+    trace_load(); hooks_install(); emu_syscall = kernel_call; emu_unknown = unknown; emu_count = count; sceKernelDcacheWritebackInvalidateAll(); sceKernelIcacheInvalidateAll();
     set_ctx(&ctx); kernel_main_thread(&ctx); hw_start(); u32 io[13] = {0}; game_call(0x100008 + D, io); say("entry returned\n"); finish(); return 0;
 }

@@ -179,7 +179,8 @@ def native_group(grp, cond=False):
     """native code for the instructions grp; cond: grp is one branch, its condition goes to word 0x200 of the context"""
     used = {29, 26, 27, 28, 0}
     for n in grp: used |= uses(W[n])
-    free = [r for r in SCR if r not in used]; c = []; top = 0
+    free = [r for r in SCR if r not in used]; c = []; top = 0; dead = ()
+    if hot_now: dead = set(dead_regs(grp[0], grp[-1])); free.sort(key=lambda r: r not in dead)
     if len(free) < 7: return None
     C, a, b, e, f2, g2, h2 = free[:7]
     fused = {q for n in grp if W[n] >> 26 == 0x11 for q in (W[n] >> 6 & 31, W[n] >> 11 & 31, W[n] >> 16 & 31)}
@@ -285,7 +286,7 @@ def native_group(grp, cond=False):
             c += [sw(got[2], Q2(rd), C), sw(got[3], Q3(rd), C)] + setd(rd, got[0], got[1])
     if fpu: c += [R(49, 29, q, -48 - 4 * k) for k, q in enumerate(FS)]
     regs = {k for i_ in c for k in (i_ >> 21 & 31, i_ >> 16 & 31, i_ >> 11 & 31)}
-    keep = [r for r in free[:7] if r in regs or r == C]; st['native ops'] += len(grp)
+    keep = [r for r in free[:7] if (r in regs or r == C) and r not in dead]; st['native ops'] += len(grp)
     return [sw(r, SPILL(k), 29) for k, r in enumerate(keep)] + [lw(C, 0, 26)] + c + [lw(r, SPILL(k), 29) for k, r in enumerate(keep)]
 def slow_run(idx):
     """a run of 'gen' instructions: native where possible, the rest through the C helper"""
@@ -302,7 +303,7 @@ def sync(regs):
     c = [sw(1, -8, 29), sw(25, -12, 29), lw(1, 0, 26)]
     for r in regs: c += [sra31(25, r), sw(25, HI(r), 1), sw(r, TAG(r), 1)]
     return c + [lw(1, -8, 29), lw(25, -12, 29)]
-br = [branch(w) for w in W]
+br = [branch(w) for w in W]; hot_now = False    # hot_now: live.py knows which registers are dead
 def widebranch(i):
     w = W[i]; o = w >> 26
     return br[i] == 'b' and o in (1, 4, 5, 6, 7, 20, 21, 22, 23) and any(state(i, r) > 1 for r in (w >> 21 & 31, w >> 16 & 31 if o in (4, 5, 20, 21) else 0))
@@ -421,4 +422,5 @@ kz = Counter(hex(owner[n]) for n, w in enumerate(W) if w >> 26 not in (0, 1, 2, 
 struct.pack_into('<%dI' % N, img, 0, *final)
 open(out + '/image.bin', 'wb').write(img); open(out + '/stubs.bin', 'wb').write(struct.pack('<%dI' % len(code), *code))
 json.dump(hard, open(out + '/hard.json', 'w'))
-exec(compile(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'relayout.py')).read(), 'relayout.py', 'exec'))
+if os.environ.get('NOLIVE'): analyse = lambda f: None          # for comparisons: hot code without live.py (hot_now stays off)
+for part in (('relayout.py',) if os.environ.get('NOLIVE') else ('live.py', 'relayout.py')): exec(compile(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), part)).read(), part, 'exec'))
