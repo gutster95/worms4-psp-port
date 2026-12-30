@@ -1,0 +1,1 @@
+Source: https://github.com/mcidclan/psp-media-engine-custom-core, commit c7ca195503b525f1695584bc651a14176f66a4f0 (MIT, see LICENSE.md). Unchanged copy without the samples.

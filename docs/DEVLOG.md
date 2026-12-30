@@ -51,3 +51,6 @@
 * Drawing is about half of the time in the heaviest scene: 19 % building GE lists, 34 % scene tree and the game's render code.
   `tools/analysis/draws.py` (build with `DRAWLOG=1`): of about 411 draws per picture 386 (94 %) are at rest with the same state, only the
   camera moves; they come in runs of 33 on average. Plan: list building on the Media Engine, parts at rest without walking the tree.
+* Media Engine: runs our code on the PSP-3000 (`runtime/metest`, `tools/run/me_build.sh`, library in `third_party/me-core`, MIT). Same speed as
+  the main CPU (list building 2.47 against 2.52 ms, cache misses 3.08 against 3.14 ms). Both at once cost the main CPU 0 to 10 %.
+  It stops cleanly on a quit flag; the watchdog of the test sets it too. No VFPU there and no system calls.
