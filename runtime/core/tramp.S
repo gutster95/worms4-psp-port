@@ -148,3 +148,28 @@ obs_tramp:
     .endr
     jr $25
     addiu $sp, $sp, 304
+/* Stop watches (timed.txt): t8 = number of the watch, enter through obs_tramp, the function returns to time_exit */
+    .globl o_time
+o_time:
+    j time_enter
+    move $6, $24
+    .globl o_kid
+o_kid:
+    j kid_enter
+    move $6, $24
+    .globl time_exit
+time_exit:
+    addiu $sp, $sp, -48
+    sw $2, 16($sp)
+    sw $3, 20($sp)
+    swc1 $f0, 24($sp)
+    swc1 $f1, 28($sp)
+    jal time_leave
+    nop
+    move $31, $2
+    lw $2, 16($sp)
+    lw $3, 20($sp)
+    lwc1 $f0, 24($sp)
+    lwc1 $f1, 28($sp)
+    jr $31
+    addiu $sp, $sp, 48

@@ -2,6 +2,7 @@
 #include "boot.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <ctype.h>
 #include <strings.h>
 #define HOOK_CODE (STUBS + 0x1f0000)
@@ -72,10 +73,11 @@ static u32 h_write(Frame *f, Ctx *c) {                        /* write(fd, buffe
 }
 void report_hang(void);
 /* call chain: every word on the stack that is a return address (the instruction before it is a call) */
+static u32 original(u32 a);
 void backtrace(u32 sp, u32 ra) {
     say("  chain: %06x", (unsigned)(ra - D)); int n = 0;
-    for (u32 *p = (u32 *)(sp & ~3u); (u32)p < RAM_TOP + D && n < 24; p++) { u32 v = *p - D; if (v < 0x100008 || v >= 0x5a5800 || (v & 3)) continue;
-        u32 w = *(u32 *)(v + D - 8); if (w >> 26 == 3 || (w >> 26 == 0 && (w & 63) == 9) || w >> 26 == 2) { say(" %06x", (unsigned)v); n++; } }
+    for (u32 *p = (u32 *)(sp & ~3u); (u32)p < sp + 0x3000 && n < 30; p++) { u32 v = *p - D; if (((v < 0x100008 || v >= 0x5a5800) && !(v >= HOT - D && v < HOT - D + HOT_SIZE)) || (v & 3)) continue;
+        u32 w = *(u32 *)(v + D - 8); if (w >> 26 == 3 || (w >> 26 == 0 && (w & 63) == 9) || w >> 26 == 2) { say(" %06x", (unsigned)original(v)); n++; } }
     say("\n");
 }
 __attribute__((unused)) static u32 h_probe_class(Frame *f, Ctx *c) {                   /* 4decd0: object->vtable[6](object) */
@@ -196,6 +198,25 @@ static const struct { u32 a; u32 (*h)(Frame *, Ctx *); } fast[] = { {0x1efa38, f
 u32 hook_call(Frame *f, Ctx *c, int i) {
     if (i >= 0x1000) { observers[i - 0x1000].o(f, c); return 0; }
     u32 r = i >= 0x800 ? fast[i - 0x800].h(f, c) : hooks[i].h(f, c); set_v0(f, c, r); return r; }
+/* a function's place in hot.bin, or the original one; and back */
+static u32 moved(u32 a) { const u32 *h = (u32 *)HOT; for (u32 i = 0; i < h[0]; i++) if (h[1 + 3 * i] == a + D) return h[2 + 3 * i] - D; return a; }
+static u32 moved_end(u32 a, u32 b) { const u32 *h = (u32 *)HOT; for (u32 i = 0; i < h[0]; i++) if (h[1 + 3 * i] == a + D) return h[3 + 3 * i] - D; return b; }
+static u32 original(u32 a) { const u32 *h = (u32 *)HOT; for (u32 i = 0; i < h[0]; i++) if (a + D >= h[2 + 3 * i] && a + D < h[3 + 3 * i]) return h[1 + 3 * i] - D; return a; }
+/* Stop watches for whole functions with everything they call: "timed.txt" holds their addresses. Once a second: milliseconds and calls
+   per picture; the call chain of one of them after the other. */
+#define NT 400
+static struct { u32 a, us, n, deep; } tm[NT]; static u32 ntm, tm_ra[256], tm_id[256], tm_t[256], tm_d, tm_chain = ~0u, tm_said[NT]; extern void o_time(void), time_exit(void);
+void time_enter(Frame *f, Ctx *c, u32 i) {
+    if (i == tm_chain && tm_said[i] < 2) { tm_chain = ~0u; tm_said[i]++; say("%06x", (unsigned)tm[i].a); backtrace(f->r[29], f->r[31]); }
+    tm_ra[tm_d] = f->r[31]; tm_id[tm_d] = i; tm[i].n++; tm[i].deep++; f->r[31] = (u32)time_exit; tm_t[tm_d++] = sceKernelGetSystemTimeLow();
+}
+/* "kids.txt": pairs start end of functions; every call they make is timed, sorted by the function called, virtual ones too */
+extern void o_kid(void);
+void kid_enter(Frame *f, Ctx *c, u32 to) { u32 a = original(to - D), i = 0; while (i < ntm && tm[i].a != a) i++; if (i == ntm) { if (ntm == NT) i = 0; else tm[ntm++].a = a; } time_enter(f, c, i); }
+u32 time_leave(void) { u32 t = sceKernelGetSystemTimeLow(), i = tm_id[--tm_d]; if (!--tm[i].deep) tm[i].us += t - tm_t[tm_d]; return tm_ra[tm_d]; }
+void time_report(u32 pictures) {
+    static u32 turn; if (!ntm) return; say("times:"); if (ntm == NT) say(" (list full)"); for (u32 i = 0; i < ntm; i++) { u32 v = tm[i].us / pictures; if (v < 20) { tm[i].us = tm[i].n = 0; continue; } say(" %06x %u.%02u ms (%u)", (unsigned)tm[i].a, (unsigned)v / 1000, (unsigned)v % 1000 / 10, (unsigned)(tm[i].n / pictures)); tm[i].us = tm[i].n = 0; } say("\n"); tm_chain = turn++ % ntm;
+}
 void hooks_install(void) {
     { SceUID o = sceIoOpen("seed.txt", PSP_O_RDONLY, 0); char t[12] = {0}; unsigned v = 0; if (o >= 0) { sceIoRead(o, t, 11); sceIoClose(o); sscanf(t, "%u", &v); seed = v; } }
     for (unsigned i = 0; i < sizeof direct / sizeof *direct; i++) { u32 *t = (u32 *)(direct[i].a + D); t[0] = 2u << 26 | ((u32)direct[i].to >> 2 & 0x3ffffff); t[1] = 0; }
@@ -214,4 +235,14 @@ void hooks_install(void) {
     SceUID slow = sceIoOpen("slow.txt", PSP_O_RDONLY, 0); if (slow >= 0) sceIoClose(slow);
     for (unsigned k = 0, nh = sizeof hooks / sizeof *hooks; k < nh + (slow >= 0 ? 0 : NF); k++) {
         PATCH(k < nh ? hooks[k].a : fast[k - nh].a); (void)w0; (void)w1; AT(k < nh ? hooks[k].h : fast[k - nh].h); JUMP(hook_tramp); *p++ = 0; }
+    { SceUID o = sceIoOpen("timed.txt", PSP_O_RDONLY, 0); static char t[1024]; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }
+        for (char *q = t; *q && ntm < NT;) { char *e; u32 a = strtoul(q, &e, 16); if (e == q) break; q = e; tm[ntm].a = a; u32 *w = (u32 *)(moved(a) + D); int j0 = w[0] >> 26 == 2, j1 = w[1] >> 26 == 2, k = j0 ? 2 : j1 ? 3 : 2; u32 o3[3] = {w[0], w[1], w[2]};
+            w[0] = 2u << 26 | ((u32)p >> 2 & 0x3ffffff); w[1] = 0; u32 back = (u32)(p + 7);
+            *p++ = 0x3c190000 | back >> 16; *p++ = 0x37390000 | (back & 0xffff); AT(o_time); JUMP(obs_tramp); *p++ = 0x24180000 | ntm++; *p++ = 0; for (int i = 0; i < k; i++) *p++ = o3[i]; if (!j0 && !j1) { JUMP(w + 2); *p++ = 0; } } }
+    { SceUID o = sceIoOpen("kids.txt", PSP_O_RDONLY, 0); static char t[800]; int seen = 0, lost = 0; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }
+        for (char *q = t; *q;) { char *e; u32 a = strtoul(q, &e, 16), b; if (e == q) break; b = strtoul(e, &q, 16); b = moved_end(a, b); a = moved(a);
+            for (; a < b; a += 4) { u32 *w = (u32 *)(a + D), v = *w; int jr = v >> 26 == 0 && (v & 0x3f) == 9 && (v >> 21 & 31) && v != 0x0020f809;   /* not the call of the instruction helper */ if (v >> 26 != 3 && !jr) { if (v >> 26 == 2 && ((v & 0x3ffffff) << 2) >= STUBS) lost++; continue; }
+                seen++; *w = 3u << 26 | ((u32)p >> 2 & 0x3ffffff); u32 to = (v & 0x3ffffff) << 2; if (jr) { *p++ = (v >> 21 & 31) << 21 | 24 << 11 | 0x21; *p++ = 0; } else { *p++ = 0x3c180000 | to >> 16; *p++ = 0x37180000 | (to & 0xffff); }
+                *p++ = 0x0300c821; AT(o_kid); JUMP(obs_tramp); *p++ = 0; } }
+        if (seen) say("calls timed: %d places, %d jumps into stubs left alone\n", seen, lost); }
 }

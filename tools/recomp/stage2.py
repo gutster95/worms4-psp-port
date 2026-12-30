@@ -421,3 +421,4 @@ kz = Counter(hex(owner[n]) for n, w in enumerate(W) if w >> 26 not in (0, 1, 2, 
 struct.pack_into('<%dI' % N, img, 0, *final)
 open(out + '/image.bin', 'wb').write(img); open(out + '/stubs.bin', 'wb').write(struct.pack('<%dI' % len(code), *code))
 json.dump(hard, open(out + '/hard.json', 'w'))
+exec(compile(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'relayout.py')).read(), 'relayout.py', 'exec'))

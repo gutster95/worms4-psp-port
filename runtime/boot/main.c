@@ -31,12 +31,12 @@ void report_hang(void) { report(); }
 char home[128];
 int main(void) {
     getcwd(home, sizeof home);
-    SceUID m = sceKernelAllocPartitionMemory(2, "w4", PSP_SMEM_Addr, FAKE_HW + FAKE_HW_SIZE - BASE, (void *)BASE);   /* first of all: the heap goes behind it */
+    SceUID m = sceKernelAllocPartitionMemory(2, "w4", PSP_SMEM_Addr, HOT + HOT_SIZE - BASE, (void *)BASE);   /* first of all: the heap goes behind it */
     out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); wd_report = report; { SceUID w = sceIoOpen("seconds.txt", PSP_O_RDONLY, 0); char t[8] = {0}; int k = 5; if (w >= 0) { sceIoRead(w, t, 7); sceIoClose(w); sscanf(t, "%d", &k); } watchdog(k, out); } scePowerSetClockFrequency(333, 333, 166);
     say("free %u\n", (unsigned)sceKernelMaxFreeMemSize());
     if (m < 0) { say("no memory %08x\n", m); finish(); }
-    memset((void *)BASE, 0, FAKE_HW + FAKE_HW_SIZE - BASE);
-    say("image %d stubs %d, left %u\n", load("image.bin", BASE), load("stubs.bin", STUBS), (unsigned)sceKernelMaxFreeMemSize()); *(u32 *)STUBS = (u32)emu_tramp;
+    memset((void *)BASE, 0, HOT + HOT_SIZE - BASE);
+    say("image %d stubs %d, left %u\n", load("image.bin", BASE), load("stubs.bin", STUBS) + load("hot.bin", HOT), (unsigned)sceKernelMaxFreeMemSize()); *(u32 *)STUBS = (u32)emu_tramp;
     { SceUID w = sceIoOpen("watch.txt", PSP_O_RDONLY, 0); char t[16] = {0}; unsigned a = 0; if (w >= 0) { sceIoRead(w, t, 15); sceIoClose(w); sscanf(t, "%x", &a); } if (a) { emu_watch_hit = watch_hit; emu_watch = (u32 *)(a + D); emu_watched = *emu_watch; } }
     hooks_install(); emu_syscall = kernel_call; emu_unknown = unknown; emu_count = count; sceKernelDcacheWritebackInvalidateAll(); sceKernelIcacheInvalidateAll();
     set_ctx(&ctx); kernel_main_thread(&ctx); hw_start(); u32 io[13] = {0}; game_call(0x100008 + D, io); say("entry returned\n"); finish(); return 0;

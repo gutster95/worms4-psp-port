@@ -10,6 +10,11 @@ stubs at 0x0a800000, written by `stage2.py`. `width.py` proves for every registe
 bits. Upper halves live in a per-thread context (`Ctx`, pointer in word 0 of the k0 area). Frequent operations are written
 as native code; rare ones call the C helper `emu_run` through `emu_tramp`, which saves all registers and is slow.
 
+### Stage 3: hot functions together
+`tools/recomp/relayout.py` writes the functions listed in `hot.txt` one after the other with their stub code inline
+(`hot.bin`, loaded at 0x0aa50000). The old entries jump there and pointers in class and switch tables are changed. Functions
+that `hooks.c` names stay where they are. `tools/analysis/hot.py <samples>` makes the list from profiler samples.
+
 ## Memory (PSP-3000, large memory mode)
 | Address | Content |
 |---|---|
@@ -27,6 +32,12 @@ as native code; rare ones call the C helper `emu_run` through `emu_tramp`, which
 * `gfx.c`: replaces the PS2 graphics driver (VU1/GIF) with GE lists. Vertices are converted once and kept; sets the game
   does not call fixed are checked at sample points every picture and completely every 16th picture.
 * `hw.c`: vblank, interrupts. `pad.c`: controls and scripted buttons.
+
+### Measuring
+* `timed.txt` (function addresses) and `kids.txt` (pairs start/end: every call these functions make, by target) next to the
+  program: log line "times:" once a second with ms and calls per picture. The stop watches themselves cost time.
+* `seed.txt` fixes the random start values, `noshots.txt` switches the pictures off.
+* `tools/analysis/`: `samp.py` (samples), `counters.py` (CPU counters), `stubcost.py`, `dis.py <addr>` (original code).
 
 ## Tests
 `tests/diff.c` interprets the original function and its translation side by side on the PC and compares all registers at

@@ -9,6 +9,8 @@ typedef uint8_t u8; typedef uint16_t u16; typedef int16_t s16; typedef int8_t s8
 #define STUBS (0x02000000u + D)
 #define FAKE_HW 0x0aa00000u            /* PS2 hardware registers as plain memory, five blocks of 64 KB (translate.py) */
 #define FAKE_HW_SIZE 0x50000u
+#define HOT (FAKE_HW + FAKE_HW_SIZE)   /* hot.bin: the functions that take the time, in one piece (relayout.py) */
+#define HOT_SIZE 0x90000u
 extern void emu_tramp(void), game_call(u32, u32 *), set_ctx(Ctx *);
 void say(const char *f, ...) __attribute__((format(printf, 1, 2)));
 void finish(void);

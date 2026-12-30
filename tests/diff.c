@@ -11,6 +11,8 @@ static uint8_t *M[2]; static int cur; static u32 cp;
 typedef struct { u32 pc, a[4], v0; } Ev; static Ev *ev[2]; static int ne[2];
 typedef struct { u32 pc, r[32], h[32]; } Tr; static Tr *tr_[2]; static int nt[2];
 #define TN 60000
+#define HOTO 0x2250000u                              /* hot.bin of stage 3, in the original's address space */
+static u32 hotmap[0x90000 / 4];      /* new place -> original address */
 static int failed; static char why[160];
 static int ptrmode; void *emu_ptr(u32 a) { u32 o = cur ? a - D : a; if (ptrmode && (o < 0x100000 || o >= MS - 16)) return M[cur] + 0x1620000 + (a & 0x7fff); if ((a >> 16) == (cur ? 1 : 0x7000)) return M[cur] + MS + (a & 0x3fff); if (o < 0x100000 || o >= MS) { if (!failed) snprintf(why, 160, "bad address %08x at pc %08x", a, cp); failed = 1; return M[cur] + MS + 0x4000; } return M[cur] + o; }
 static u32 sysc(Frame *f, Ctx *c, u32 pc) { if (getenv("FMT")) { u32 n = f->r[3]; u32 v = n == 62 ? 0x1500000 + (cur ? D : 0) : 1; f->r[2] = c->tag[2] = v; c->hi[2] = 0; return v; } snprintf(why, 160, "syscall %d at %x", (int)f->r[3], pc); failed = 1; return 0; }
@@ -20,9 +22,9 @@ static int isfn[0x500000 / 4];
 static void run(Frame *f, Ctx *c, u32 pc) {
     u32 npc = pc + 4; long n = 0; int cc = 0;
     while (pc != STOP && !failed) {
-        if (ptrmode) { u32 q = cur ? pc - D : pc; if (!((q >= 0x100000 && q < 0x5a57e0) || (cur && q >= 0x2000000 && q < 0x21f0000)) || (pc & 3)) { pc = f->r[31]; npc = pc + 4; f->r[2] = c->tag[2] = 0; c->hi[2] = 0; if (++n > 200000) break; continue; } if (n > 120000) break; }
+        if (ptrmode) { u32 q = cur ? pc - D : pc; if (!((q >= 0x100000 && q < 0x5a57e0) || (cur && q >= 0x2000000 && q < 0x21f0000) || (cur && q >= HOTO && q < MS)) || (pc & 3)) { pc = f->r[31]; npc = pc + 4; f->r[2] = c->tag[2] = 0; c->hi[2] = 0; if (++n > 200000) break; continue; } if (n > 120000) break; }
         if (++n > 3000000) { snprintf(why, 160, "does not end, pc %08x", pc); failed = 1; break; }
-        cp = pc; u32 op = rdw(pc), nn = npc + 4, o = op >> 26, fn = op & 63; u32 op0 = cur ? pc - D : pc;
+        cp = pc; u32 op = rdw(pc), nn = npc + 4, o = op >> 26, fn = op & 63; u32 op0 = cur ? pc - D : pc; if (cur && op0 >= HOTO && op0 < HOTO + sizeof hotmap) { u32 z = hotmap[(op0 - HOTO) / 4]; op0 = z ? z : 1; }
         if (cur && pc == TRAMP) { failed = 1; break; }
         if (failed) break;
         if (op0 >= 0x100000 && op0 < 0x5a5800 && isfn[(op0 - 0x100000) / 4] == 1 && ne[cur] < 200000) { Ev *e = &ev[cur][ne[cur]++]; e->pc = op0; for (int i = 0; i < 4; i++) e->a[i] = f->r[4 + i]; }
@@ -86,7 +88,7 @@ static void run(Frame *f, Ctx *c, u32 pc) {
     next:;
     }
 }
-static u32 norm(u32 v) { return v - D >= 0x100000 && v - D < MS ? v - D : v; }
+static u32 norm(u32 v) { if (v - D - HOTO < sizeof hotmap && hotmap[(v - D - HOTO) / 4]) return hotmap[(v - D - HOTO) / 4]; return v - D >= 0x100000 && v - D < MS ? v - D : v; }
 static int load(const char *n, uint8_t *p, long skip) { FILE *h = fopen(n, "rb"); if (!h) { perror(n); exit(2); } fseek(h, skip, 0); int k = fread(p, 1, 0x7059dc, h); fclose(h); return k; }
 /* PTR mode: four pointers to random data as arguments, garbage addresses wrap into a small area; every register at every
  * common instruction and the data area afterwards have to agree */
@@ -113,7 +115,8 @@ static void ptr_test(u32 fn) {
 int main(int argc, char **v) {
     emu_syscall = sysc; emu_unknown = unk; int bad = 0;
     for (int i = 0; i < 2; i++) { M[i] = calloc(1, MS + 0x10000); ev[i] = malloc(200000 * sizeof(Ev)); tr_[i] = malloc(TN * sizeof(Tr)); }
-    load(v[1], M[0] + 0x100000, 0x1000); load(v[2], M[1] + 0x100000, 0); load(v[3], M[1] + 0x2000000, 0); u32 tr = TRAMP; memcpy(M[1] + 0x2000000, &tr, 4);
+    load(v[1], M[0] + 0x100000, 0x1000); load(v[2], M[1] + 0x100000, 0); load(v[3], M[1] + 0x2000000, 0); { char h[300]; snprintf(h, 300, "%s", v[3]); char *e = strstr(h, "stubs.bin"); if (e) { strcpy(e, "hot.bin"); FILE *t = fopen(h, "rb"); if (t) { fclose(t); load(h, M[1] + HOTO, 0); strcpy(e, "hotmap.bin"); load(h, (uint8_t *)hotmap, 0); } } }
+    u32 tr = TRAMP; memcpy(M[1] + 0x2000000, &tr, 4);
     for (u32 a = 0x100000; a < 0x5a5800; a += 4) { u32 w; memcpy(&w, M[0] + a, 4); if (w >> 26 == 3) { u32 t = (w & 0x3ffffff) << 2; if (t >= 0x100000 && t < 0x5a5800) isfn[(t - 0x100000) / 4] = 1; } }
     if (getenv("PTR")) { for (int k = 4; k < argc; k++) ptr_test(strtoul(v[k], 0, 16)); return 0; }
     static const double va[] = {2.0, 1e10, -0.125, 7.0, 0.0, 123456.0}, vb[] = {-1.3, 3.0, 1e-3, 7.0, 2.0, 0.0};

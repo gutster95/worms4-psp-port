@@ -12,3 +12,17 @@
 * Frequent missing instructions are native code now: main menu 29 to 30 fps on the PSP, level loading in PPSSPP 18 -> 11 s.
 * More than 99 % of the vertices converted every picture never change (menu up to 41,000, level 49,000 per picture). All sets
   are kept now: about 800 and 1,400 per picture in PPSSPP.
+* "Crash" on the PSP: the PSP itself was alive ("No exception occurred"). `usbhostfs_pc` on the PC was out of step, probably
+  because a picture written over USB collided with other writes. Pictures are off on the PSP (`noshots.txt`), `psp.sh`
+  restarts its own host program, and the program ends between two pictures.
+* Swizzled textures with mip levels: slow menu pages 9-12 -> 24-30 fps, GE time 80-110 -> 8-10 ms.
+* VU0 arithmetic and split unaligned accesses as native code: calls of the C helper in a level 10,257 -> 179 per picture.
+* `seed.txt` fixes the random start values, so that every run shows the same level; all numbers below use it.
+* Level on the PSP: 8-10 fps, 100-130 ms per picture, GE only 8-12 ms. The CPU counters say 50.8 % waiting for memory.
+* Skinning on the VFPU: `gx_draw` 19 -> 11 % of the samples.
+* Stage 3 (hot functions moved together, stub code inline): 466 functions, 392 KB. Memory wait 50.8 -> 48.4 %, instruction
+  cache misses 4.10 -> 3.54 per 1000 cycles; the frame rate stays at 8-10 fps. Worth little on its own.
+* Culling of skinned sets by their bones' positions: correct pictures, but nothing was ever hidden. Reason not examined;
+  taken out again.
+* The timing hooks patched `jalr zero` and the call of the instruction helper as well and crashed; both are left alone now.
+  `promote.sh` refuses a build whose PPSSPP run did not end cleanly.

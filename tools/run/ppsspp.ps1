@@ -1,5 +1,5 @@
 # Runs build/eboot/<Name>/EBOOT.PBP with the files of build/host in the portable PPSSPP and prints results.txt
-param([string]$Name, [int]$Timeout = 20, [string[]]$Files = @("image.bin", "stubs.bin"))
+param([string]$Name, [int]$Timeout = 20, [string[]]$Files = @("image.bin", "stubs.bin", "hot.bin"))
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $game = "$root\emu\ppsspp\memstick\PSP\GAME\W4_$Name"
 New-Item -ItemType Directory -Force $game | Out-Null
