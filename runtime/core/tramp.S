@@ -173,15 +173,20 @@ time_exit:
     lwc1 $f1, 28($sp)
     jr $31
     addiu $sp, $sp, 48
-/* malloc's search (4f4bf0) through a free list for the smallest gap that is large enough, jumped to from 4f4cf8: a3 class, t0 its list, s1 size, result a0, goes on at 4f4d68.
-   The original always reads the whole list, a cache miss per gap. This one stops at an exact fit and looks at 24 more gaps at most once it has one that fits. */
+/* malloc's search (4f4bf0) through a free list for the smallest gap that is large enough, jumped to from 4f4cf8: a3 class, t0 its list, s1 size, result a0, goes on at 4f4d64.
+   The original always reads the whole list, a cache miss per gap. This one stops at an exact fit and looks at 24 gaps of a class at most; without a fit among them
+   it goes on with the next class, where every gap is large enough. Only if nothing is found that way, everything is read as in the original. */
     .globl best_fit
 best_fit:
     lui $6, 0x7ff
     ori $6, $6, 0xfffc
-    li $11, 24
     lui $24, %hi(best_fit_back)
-1:  lw $5, 0($8)
+    move $12, $0            /* a class was left early */
+    move $13, $7
+    move $14, $8
+    li $15, 24
+1:  move $11, $15
+    lw $5, 0($8)
 2:  lw $2, 0($5)
     beqz $2, 5f
     and $2, $2, $6
@@ -193,16 +198,22 @@ best_fit:
     move $9, $3
     beqz $3, 6f
     move $4, $5
-3:  beqz $4, 2b
-    lw $5, 4($5)
-    addiu $11, $11, -1
+3:  addiu $11, $11, -1
     bgtz $11, 2b
-    nop
+    lw $5, 4($5)
+    li $12, 1
 5:  bnez $4, 6f
     addiu $7, $7, 1
     slti $2, $7, 32
     bnez $2, 1b
     addiu $8, $8, 12
+    beqz $12, 6f
+    move $12, $0
+    move $7, $13
+    move $8, $14
+    lui $15, 0x7fff
+    b 1b
+    nop
 6:  lw $24, %lo(best_fit_back)($24)
     jr $24
     nop
