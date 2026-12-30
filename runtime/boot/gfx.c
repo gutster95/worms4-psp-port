@@ -16,7 +16,11 @@
 #define FB_SIZE 0x44000
 #define LIST_BYTES (384 * 1024)
 #define POOL_BYTES (1024 * 1024)
+#ifdef TRACEC
+#define CACHE_BYTES (4608 * 1024)
+#else
 #define CACHE_BYTES (6656 * 1024)          /* vertices kept */
+#endif
 #define SKIN_BYTES (768 * 1024)            /* packed skinned sets */
 static u32 *lists[2]; static u8 *pools[2]; static u32 pool_n, frame_no; static int in_frame, started;
 static float model[16], proj[16]; static u32 clear_colour = 0xff000000;
@@ -26,7 +30,11 @@ static struct { u32 cpu, ge, draws, verts, busy; } hist[64]; static u32 n_full; 
 static void ge_done(int id) { ge_us = sceKernelGetSystemTimeLow() - ge_start; if (ge_us > ge_max) ge_max = ge_us; }
 
 /* ---------- memory behind the game's own ---------- */
+#ifdef TRACEC                                                   /* the trace needs memory of its own */
+#define ARENA (16 * 1024 * 1024)
+#else
 #define ARENA (18 * 1024 * 1024)
+#endif
 typedef struct Blk { u32 size, used; struct Blk *next; u32 pad[13]; } Blk;       /* 64 bytes: blocks never share a cache line */
 static Blk *arena;
 static void *gx_alloc(u32 n) {

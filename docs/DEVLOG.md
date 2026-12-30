@@ -72,3 +72,12 @@
   pictures about 110 -> 80 ms.
 * Read for ideas: the skills of github.com/SandstoneDev/universal-ps2-recompiler (its licence differs, nothing copied). Useful measurements: a kept
   GE list with one CALL per mesh instead of the commands every picture, Media Engine for computing rather than moving memory.
+* Time of one picture on the PSP with stop watches at a few calls only (`kids.txt` over whole phases; at many calls the watch itself takes
+  half of the time). 200 draws: drawing 28-31 ms, logic 19-22 ms; 930 draws: 48-52 and 24-26 ms. Inside the drawing part at 290 draws:
+  visibility (`436ba0`) 10.2 ms, drawing pass (`3cc4d8`) 9-11 ms, spheres (`42e180`) 4.4 ms, animation (`3f0430`, 44 of them) about 5 ms, `3cba10` 3 ms.
+* `473dd0` walked a map from its first entry for each of its 145 entries. Now it goes on where it ended (compared with the original walk in
+  20,000 calls: no difference). Its share fell from 1.9 to 0.4 %, but the frame rate did not change: instruction cache misses rose with the
+  new places of the code (2.47 -> 2.68 per 1000 cycles).
+* New search for the order of the code (`layout_all.sh 60`), overdue after the many C functions: 31,100 -> 14,700 simulated misses per picture, on
+  the PSP 2.68 -> 2.39 per 1000 cycles. 1 to 1.5 fps more everywhere: 200 draws 18-20 -> 19-22 fps, 910 draws 13-14 -> 14-15 fps. The trace build had
+  no memory left for its table; it uses less for vertices now.

@@ -194,6 +194,22 @@ u32 n_collect(u32 vis, u32 node) {                                              
     node_call3(s, id, node, h_queue); return 0;
 }
 
+/* 473dd0(owner, index, &value, &key): entry number index of a map. The original walks there from the first one every time and is asked for all
+   145 in turn; here the walk goes on where the last call ended, as long as it is the same map with the same number of entries. */
+static u32 map_next(u32 n) {                                                                       /* 42b0f8: the next node of the red-black tree */
+    u32 r = W32(n, 12), p; if (r) { while (W32(r, 8)) r = W32(r, 8); return r; }
+    p = W32(n, 4); while (n == W32(p, 12)) { n = p; p = W32(p, 4); } return W32(n, 12) != p ? p : n;
+}
+u32 n_mapat(u32 o, u32 index, u32 *value, u32 *key) {
+    static u32 last_o, last_head, last_count, last_i, last_n; u32 head = W32(o, 24), count = W32(o, 28), n, i;
+    if (index && o == last_o && head == last_head && count == last_count && index == last_i + 1) { n = last_n; i = last_i; } else { n = W32(head, 8); i = 0; }
+    for (; i < index; i++) n = map_next(n);
+#ifdef WHY
+    { static u32 bad, all; u32 m = W32(head, 8); for (u32 k = 0; k < index; k++) m = map_next(m); if (m != n && bad++ < 5) say("MAP differs at %u of %u\n", (unsigned)index, (unsigned)count); if (++all % 20000 == 0) say("MAP %u calls, %u differ, count %u\n", (unsigned)all, (unsigned)bad, (unsigned)count); }
+#endif
+    last_o = o; last_head = head; last_count = count; last_i = index; last_n = n; *value = W32(n, 20); *key = W32(n, 16); return 0;
+}
+
 /* ---------- height field of the land ---------- */
 /* what the original keeps in globals: iterator into the heights, fractions and index of the cell, for the point just tested and the one before */
 typedef struct { u32 it, base, count; float fx, fz; u32 idx; } Cell;
