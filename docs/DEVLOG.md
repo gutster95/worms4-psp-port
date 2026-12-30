@@ -160,3 +160,23 @@
   Only in a match (part 4, the landscape, is there). What can be seen: a display starts to move up to 3 pictures (0.1 s) later.
 * PSP, whole picture: heavy 39.9 -> 33.4 ms, start of the match 42.9 -> 39.3, light 34.5 -> 34.0. Pictures in PPSSPP: equal but for rounding (at most 2 of 31).
 * 3e8578 (3 ms, unexplained before) is the animation of all figures (3f0430).
+
+## Single long pictures, and how much a picture really is (444 MHz, scripted match, PSP)
+
+* The log names every picture over 45 ms with the time it ended (`LONG`), `tools/analysis/spikes.py` joins these with the samples of `psp_prof.sh`.
+* Large meshes (over 500 vertices) that changed once were converted in each of the next 200 pictures; the ground after an explosion has 8,132. Now 12 pictures.
+* The computer player: one step of its planning held a complete search for a way, up to 186 ms in one picture. The steps now run on a thread of their own that hands
+  back after 3 ms (`n_plan`, `n_search` in fast.c); test runs with a fixed seed count 12 nodes instead, so they stay the same. The search (101fe8) is C; 10,000 finds in a row
+  equal to the original's (`EXTRA=-DPLANCHECK`). It thinks about 180 pictures longer in the test match. Starting a new plan lets the old step end first.
+* malloc and free take a semaphore each: up to 2,400 pairs in a picture with an explosion, each through the instruction helper and the kernel. Semaphores now only go to
+  the kernel when somebody has to wait (`kernel.c`). malloc read its whole list of gaps every time, it stops at an exact fit or after 24 more (`best_fit`).
+  Explosions 85-100 ms -> 54-80.
+* `work` in the log: the time of a picture without waiting for the screen, `tools/analysis/work.py` makes a table of it. Use this and not the fps: those hardly move near 30.
+* What the displays cost, left out by `nohud.txt`: 31.6 -> 22.5 ms on average. All the scenery below 60 pixels: 1.7 ms only.
+* Limits for small things by part of the picture: scenery 16 pixels (distant wheels, small boards go), mines and crates stay at 10. 16 for everything also took the portraits
+  and a green barrel away.
+* Particles have no sphere, so all of them were drawn: 40 % of 48 sets a picture were outside the view. They are left out for three pictures at a time.
+* Meshes marked as fixed by the game are looked at every 16th picture instead of every 8th.
+* Displays at rest: the finished records are written again in 3 of 4 pictures (`Echo` in gfx.c). Gains 0.7 ms, less than hoped. The same for moving displays (names, sparks) with
+  the present matrix gained nothing and gave wrong textures: taken back.
+* Together 31.6 -> 28.2 ms of work a picture on average; 394 -> 163 of 1,190 pictures over 33 ms. Left: the first two seconds, three seconds after an explosion, single pictures of 50-95 ms.

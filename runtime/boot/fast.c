@@ -3,6 +3,7 @@
 #include "boot.h"
 #include <math.h>
 #include <string.h>
+#include <stdio.h>
 #define G32(a) (*(u32 *)((a) + D))
 #define GF(a) (*(float *)((a) + D))
 
@@ -98,7 +99,8 @@ void n_mul33(float *o, const float *a, const float *b) {
 }
 /* Things that would be only a few pixels large are left out (a cut, the original draws them): radius in pixels below tiny_px.
    Only the view with perspective; an empty sphere or a radius of 0 (emitters) never counts as small. tiny.txt sets another limit, 0 = off. */
-float tiny_px = 10; u32 tiny_hist[8], tiny_n;
+float tiny_px = 10; static float tiny_part[16] = {[4] = 16, [8] = 10};      /* In a match the scenery (part 4) may lose more, mines and crates (part 8) stay visible longer. tinypart.txt: "part limit part limit ...": other limits for single parts of the picture (4 landscape, 8 world) */
+u32 tiny_hist[8], tiny_n;
 /* 433530(visitor, sphere): 0 outside the view, 1 cuts its border (+44 = 1), 2 inside (+44 = 0) */
 u32 n_visible(u32 s, const float *sp) {
     if (sp[3] < 0) { W32(s, 44) = 0; return 2; }
@@ -330,10 +332,16 @@ u32 n_search(u32 s, u32 node) {
     return 0;
 }
 
+/* 3d0db8(): the game waits for the next picture by reading a counter in a loop. The same here, but the time counts as idle. */
+u32 n_wait(void) {
+    static u32 before, after; extern u32 idle_us; if (!after) { before = hot_addr(0x3d4b10); after = hot_addr(0x3d36c8); } node_call(0, 0, before);
+    volatile u32 *c = (u32 *)(0x6f7100 + D); u32 t = sceKernelGetSystemTimeLow(); while (c[0] == c[1]); idle_us += sceKernelGetSystemTimeLow() - t; c[1] = c[0]; return node_call(0, 0, after);
+}
+
 /* The visitor's own sphere (+44) and the box around it (+60): 42e350 returns the sphere, 42e358 sets both */
 extern u32 node_call3(u32 a, u32 b, u32 c, u32 fn), hot_addr(u32 a);
 static u32 h_get, h_put, h_angles, h_queue, h_record;
-void fast_init(void) { static Rest table[NREST] __attribute__((aligned(64))); rest = table; { char t[8] = {0}; SceUID o = sceIoOpen("tiny.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); tiny_px = 0; for (char *c = t; *c >= '0' && *c <= '9'; c++) tiny_px = tiny_px * 10 + (*c - '0'); } } h_get = hot_addr(0x42e350); h_put = hot_addr(0x42e358); h_angles = hot_addr(0x42beb0); h_queue = hot_addr(0x4339b8); h_record = hot_addr(0x4e8c98); { extern int run_off; SceUID o = sceIoOpen("norun.txt", PSP_O_RDONLY, 0); if (o >= 0) { run_off = 1; sceIoClose(o); } } { extern int lights_all; SceUID o = sceIoOpen("nolights.txt", PSP_O_RDONLY, 0); if (o >= 0) { lights_all = 1; sceIoClose(o); } } { SceUID o = sceIoOpen("norest.txt", PSP_O_RDONLY, 0); if (o >= 0) { rest_off = 1; sceIoClose(o); } } }
+void fast_init(void) { static Rest table[NREST] __attribute__((aligned(64))); rest = table; { char t[64] = {0}; SceUID o = sceIoOpen("tinypart.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 63); sceIoClose(o); int a, b, n; for (char *c = t; sscanf(c, "%d %d%n", &a, &b, &n) == 2; c += n) tiny_part[a & 15] = b; } } { char t[8] = {0}; SceUID o = sceIoOpen("tiny.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); tiny_px = 0; for (char *c = t; *c >= '0' && *c <= '9'; c++) tiny_px = tiny_px * 10 + (*c - '0'); } } h_get = hot_addr(0x42e350); h_put = hot_addr(0x42e358); h_angles = hot_addr(0x42beb0); h_queue = hot_addr(0x4339b8); h_record = hot_addr(0x4e8c98); { extern int run_off; SceUID o = sceIoOpen("norun.txt", PSP_O_RDONLY, 0); if (o >= 0) { run_off = 1; sceIoClose(o); } } { extern int lights_all; SceUID o = sceIoOpen("nolights.txt", PSP_O_RDONLY, 0); if (o >= 0) { lights_all = 1; sceIoClose(o); } } { SceUID o = sceIoOpen("norest.txt", PSP_O_RDONLY, 0); if (o >= 0) { rest_off = 1; sceIoClose(o); } } }
 static inline const u32 *sphere_get(u32 s) { u32 fn = VT(s, 64); return fn == h_get ? (const u32 *)(s + 44) : (const u32 *)node_call(s, 0, fn); }
 static inline void copy4(u32 *a, const u32 *b) { u32 x = b[0], y = b[1], z = b[2], w = b[3]; a[0] = x; a[1] = y; a[2] = z; a[3] = w; }
 static void sphere_put(u32 s, u32 from) {
@@ -390,8 +398,9 @@ static void enqueue(u32 s, u32 id, u32 node) {
     u32 e = W32(l, 4); *(u32 *)e = r; W32(l, 4) = e + 4;
 }
 u32 n_enqueue(u32 vis, u32 node) { u32 s = vis ? vis - 4 : 0; enqueue(s, B8(s, 308), node); return 0; }       /* 436f58: a shape that is always opaque and in view */
+extern int particles_unseen(u32 set);
 u32 n_collect(u32 vis, u32 node) {                                                                 /* 434750: a shape in view goes to the list of things to draw */
-    u32 s = vis - 4, old = W32(s, 44), one = W32(node, 52); if (tiny(s, (float *)(node + 20))) return 0;
+    u32 s = vis - 4, old = W32(s, 44), one = W32(node, 52); if (one && particles_unseen(one)) return 0; if (tiny(s, (float *)(node + 20))) return 0;
     if (old) { if (!visible(s, node + 20)) return 0; W32(s, 44) = old; if (one && visit(vis, one, *(u32 **)(vis + 24))) return 0; } else if (!one) return 0;
     u32 id = (W32(node, 60) & 6) == 2 ? B8(s, 309) : B8(s, 308), mat = W32(node, 56); if (mat) visit(vis, mat, *(u32 **)(vis + 24)); else *(u16 *)(s + 236) = *(u16 *)(s + 238) = 0;
     enqueue(s, id, node); return 0;
@@ -403,10 +412,11 @@ u32 n_collect(u32 vis, u32 node) {                                              
 typedef struct { u32 list, state, shape, depth, top, view, m, vt, geo, mat, gvt, mvt; } Item;
 typedef struct { u32 n, nm, ok, still, visits, moved, other, us, why[8]; Item it[48]; u32 mask[48]; float m[48][16]; } Part;
 #define NPART 48
-extern u32 n_part_rests, n_part_lost;
+extern u32 n_part_rests, n_part_lost; static u32 ground_pic;
 #define FIRST_PART 16
 static Part *parts; static u32 part_len[160], len_pic, len_block, len_at;      /* length of the 141 lists; right as long as no entry has been made since */
 static u32 lists_of(u32 s) { u32 n = (W32(s, 296) - W32(s, 292)) / 16; return n <= 160 ? n : 0; }
+extern void echo_mark(u32 shape, int again);     /* gfx.c */
 static void part_note(u32 s, Part *p) {
     static Item it[48]; static float m[48][16]; static u32 mask[48]; u32 n = 0, nm = 0, seen[48], lists = lists_of(s), same; if (!lists) { p->ok = p->still = 0; return; }
     for (u32 id = 0; id < lists; id++) {
@@ -419,7 +429,7 @@ static void part_note(u32 s, Part *p) {
     same = p->ok && n == p->n && nm == p->nm && !memcmp(it, p->it, n * sizeof *it); p->visits++; p->still++;
     if (!same) { u32 w = 0; if (n != p->n) w = 0; else for (u32 i = 0; i < n && !w; i++) { const Item *a = it + i, *b = p->it + i; w = a->list != b->list ? 1 : a->shape != b->shape ? 2 : a->state != b->state ? 3 : a->depth != b->depth ? 4 : a->geo != b->geo ? 5 : a->mat != b->mat ? 6 : a->m != b->m || a->view != b->view || a->top != b->top ? 7 : 0; } p->why[w]++; }
     if (!same) { p->other++; p->still = 0; } else if (memcmp(m, p->m, nm * 64)) { p->moved++; p->still = 0; }
-    memcpy(p->it, it, n * sizeof *it); memcpy(p->m, m, nm * 64); memcpy(p->mask, mask, nm * 4); p->n = n; p->nm = nm; p->ok = 1;
+    memcpy(p->it, it, n * sizeof *it); memcpy(p->m, m, nm * 64); memcpy(p->mask, mask, nm * 4); p->n = n; p->nm = nm; p->ok = 1; if (p->still >= 2 && pic_no - ground_pic <= 1) for (u32 i = 0; i < n; i++) echo_mark(it[i].shape, 0);
 }
 void parts_report(void) {
     extern void say(const char *, ...); if (!parts) return; say("parts: %u rested, %u changed meanwhile (shapes, matrices, us; of 100 visits: moved, other shapes):", (unsigned)n_part_rests, (unsigned)n_part_lost); n_part_rests = n_part_lost = 0;
@@ -445,19 +455,20 @@ static int part_again(u32 s, Part *p) {
     W32(s, 52) = ~0u;                                          /* whoever comes next has to bring a matrix along */
     for (u32 i = 0; i < p->n; i++) {
         const Item *t = p->it + i; u32 b = W32(s, 244), q, v = 0; if (b && 16 < W32(b, 8) - W32(b, 12)) { q = W32(b, 12); W32(b, 12) = q + 16; } else q = node_call(s + 240, 16, h_record); while (view[v] != t->view) v++;
-        W32(q, 0) = t->state; W32(q, 4) = t->shape; W32(q, 8) = t->depth; W32(q, 12) = t->top | idx[v] << 16 | (base + t->m); u32 l = W32(s, 292) + t->list * 16, e = W32(l, 4); *(u32 *)e = q; W32(l, 4) = e + 4;
+        W32(q, 0) = t->state; W32(q, 4) = t->shape; W32(q, 8) = t->depth; W32(q, 12) = t->top | idx[v] << 16 | (base + t->m); u32 l = W32(s, 292) + t->list * 16, e = W32(l, 4); *(u32 *)e = q; W32(l, 4) = e + 4; echo_mark(t->shape, 1);
     }
     return 1;
 }
-int hud_off; static u32 part_of(u32 root) { static u32 known[128], last; if (known[(last + 1) & 127] == root) return last = (last + 1) & 127; u32 i = 0; while (i < 127 && known[i] && known[i] != root) i++; known[i] = root; return last = i; }
+int hud_off, hud_only; static u32 part_of(u32 root) { static u32 known[128], last; if (known[(last + 1) & 127] == root) return last = (last + 1) & 127; u32 i = 0; while (i < 127 && known[i] && known[i] != root) i++; known[i] = root; return last = i; }
 u32 n_scene(u32 s, u32 root) {
-    u32 part = part_of(root); if (part >= 16 && hud_off && pic_no >= (u32)hud_off) return 0;
+    u32 part = part_of(root); if (part >= 16 && hud_off && (!hud_only || part == (u32)hud_only) && pic_no >= (u32)hud_off) return 0;
     W32(s, 20) = node_call(s, 0, VT(s, 20)); u32 k = node_call(s, 0, VT(s, 44)); W32(s, 28) = node_call(k, 0, VT(k, 40));
     u32 r = node_call(s, root, VT(s, 28)); if ((s32)r < 0) return r; r = visit(s + 4, root, *(u32 **)(s + 28)); node_call(s, root, VT(s, 32)); return r;
 }
 u32 n_balls(u32 s, u32 root) { if (part_rests(part_of(root) - FIRST_PART)) return 0; return n_scene(s, root); }                /* 42e180 */
 u32 n_view(u32 s, u32 root) {                                  /* 436ba0 */
-    u32 part = part_of(root); if (part == 4) { u32 b = W32(s, 244), at = b ? W32(b, 12) : 0, r = n_scene(s, root); if (W32(s, 244) != b || (b && W32(b, 12) != at)) { static int first; if (!first++ && parts) for (int i = 0; i < NPART; i++) { Part *p = parts + i; p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } ground_pic = pic_no; } return r; }
+    u32 part = part_of(root); if (part < 16 && tiny_part[part] > 0 && ground_pic + 2 > pic_no) { float px = tiny_px; tiny_px = tiny_part[part]; tiny_part[part] = 0; u32 r = n_view(s, root); tiny_part[part] = tiny_px; tiny_px = px; return r; }
+    if (part == 4) { u32 b = W32(s, 244), at = b ? W32(b, 12) : 0, r = n_scene(s, root); if (W32(s, 244) != b || (b && W32(b, 12) != at)) { static int first; if (!first++ && parts) for (int i = 0; i < NPART; i++) { Part *p = parts + i; p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } ground_pic = pic_no; } return r; }
     if (part < FIRST_PART || part >= FIRST_PART + NPART) return n_scene(s, root);
     if (!parts) { extern void *gx_memory(u32); parts = gx_memory(NPART * sizeof *parts); if (!parts) return n_scene(s, root); memset(parts, 0, NPART * sizeof *parts); } Part *p = parts + part - FIRST_PART;
     if (part_rests(part - FIRST_PART)) { if (part_again(s, p)) { n_part_rests++; len_pic = 0; return 0; } n_part_lost++; p->still = 0; }
