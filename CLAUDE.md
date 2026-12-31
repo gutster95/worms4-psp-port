@@ -35,7 +35,7 @@ for the PSP by a converter on the PC, 16:9.
 * Inside WSL (`GT2PSPDev`, toolchain `/opt/pspdev`): `tools/run/ranges.sh <hex start>:<hex length>` prints original code
 
 `seed.txt` picks the match: 1234 the usual light one, 777 a heavy one; judge by both, with `python -I tools/analysis/work.py <log>` (work per picture without waiting).
-`seconds.txt` (run time of the watchdog) and `keys.txt` (scripted buttons: picture, button mask, length) lie next to the
+`map.txt` names another map for it (`Multi.StormTheCastle` is the heaviest known); `tools/run/maps.sh <name> <seconds> <map> ...` measures several on the PSP (`build/host/w4map.prx`). `seconds.txt` (run time of the watchdog) and `keys.txt` (scripted buttons: picture, button mask, length) lie next to the
 program: `build/host` for the PSP, `emu/ppsspp/memstick/PSP/GAME/W4_boot` for PPSSPP. `nofps.txt` hides the FPS counter,
 `tiny.txt` sets the size in pixels below which nothing is drawn (0 = original), `EXTRA=-DWHY WSLENV=EXTRA` before a build logs why
 vertices are converted. Before/after switches (empty files): `nome.txt` no Media Engine, `noskin.txt` skinning on the main CPU, `mecheck.txt` main CPU checks it, `norun.txt`, `nolights.txt`, `norest.txt`, `novsync.txt`; `snddump.txt` records the sound. `slow.txt` leaves out the functions rewritten in C (empty: all, else the addresses; `ab.sh` uses it to compare pictures).

@@ -192,3 +192,13 @@
   of that gain is false. Not caused by the resting spheres (`norest.txt` changes nothing); something of a figure in view seems to be reset every picture and only restored by the pose.
   The visible worm in `shot1` to `shot3` (far left, on the wagon) shows it: enlarge it after every change to figures, `shotdiff.py` reports under 200 pixels only.
 * Phases of the heavy match (ms a picture, with watches): logic 6.5, of that the camera 3.4 (rays against objects, 1e5690); visibility 6.1; drawing pass 7.0; figures 3.2; spheres 2.4.
+
+## Other maps
+
+* `map.txt` names the level of the test match (`WXD.Level.Current`, such as `Multi.StormTheCastle`), `tools/run/maps.sh` runs several maps one after the other on the PSP. The usual
+  match (seed 1234) was RiverBoatHarbour, one of the light ones. Work per picture, first 25 to 30 s of a match: TinCanWally 25.0 ms, CrateEscape 25.5, DinerMight 25.9, WindyWizard 26.4,
+  CarpetCapers 27.2, Saboteurs 28.0, BridgeThieves 28.8, HighNoon 29.8, ChuteToVictory 30.9, DesertOasis 31.2, TurkishDelights 32.5, ValleyOfDinoWorms 33.8, LandWormsForgot 33.9, StormTheCastle 41.2.
+* StormTheCastle converted 11,700 vertices in every picture: 52 sets of quads, marked as fixed by the game, but quads were never kept. Now they are (490 left): 41.2 -> 38.3 ms.
+* Flying objects and rays against a piece of the land (1e4700, 1e5690, both with 1e3ec8) in C, `flight`, `straight` and `point_in` in fast.c. `EXTRA=-DCOLCHECK` runs original and C
+  one after the other and compares all they write: 540,000 calls on the PSP and in PPSSPP, none differs. 38.3 -> 37.7 ms.
+* 1f0f90 compares every piece of the land with every other one while a level loads: about 5 s of the loading time on StormTheCastle. Not yet rewritten.

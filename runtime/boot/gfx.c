@@ -483,7 +483,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
         u32 set = f->r[16], ob = f->r[17]; static u32 said; if (q.ct != 4 || q.cn != 4) return 0; if (said < 6 && ++said) say("skin prim %u n %u uv %d*%d normals %d*%d\n", (unsigned)prim, (unsigned)n, q.tt, q.tn, q.nt, q.nn);
         const u32 *bl = *(u32 **)(set + (prim == 6 ? 96 : 92)); Skinned *k = skin_set(&q, n, bl); if (!(v = pool(24 * (k ? k->nu : n) + 127))) return 0; v = (u8 *)(((u32)v + 63) & ~63u);      /* whole cache lines */
         if (k) { if (!skin_record(k, v, ob, bl)) skin_packed(k, v, ob, bl); index = k->ix; } else skin(&q, n, v, ob, bl); type = GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D; prim = prim == 6 ? 3 : 2;
-    } else if (kept && prim != 4 && (fixed_set || n > 12)) {
+    } else if (kept && (prim == 4 ? fixed_set && n > 12 : fixed_set || n > 12)) {      /* sets of quads only where the game marks them as fixed */
         u32 h = ((u32)q.pc * 0x9e3779b1 ^ (u32)q.pr * 0x85ebca6b ^ n * 0xc2b2ae35) >> 20; Kept *k = 0; int t = 0; u32 h0 = h, hole = NKEPT, old = h;
         for (; t < 8; t++, h = (h + 1) & (NKEPT - 1)) { Kept *e = kept + h; if (e->pc == (u32)q.pc && e->pt == (u32)q.pt && e->pr == (u32)q.pr && e->pn == (u32)q.pn && e->n == n && e->fmt == (fmt ^ q.lit ^ q.small << 2)) { k = e; break; } if (!e->v && hole == NKEPT) hole = h; if (e->used < kept[old].used) old = h; }
         if (!k) { if (hole == NKEPT && frame_no - kept[old].used > 30) hole = old; if (hole < NKEPT) { h = hole; k = kept + h; t = 0; k->v = 0; k->changes = 0; k->born = 0; } else { h = h0; k = kept + h; t = 8; } }
@@ -503,7 +503,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
             if (to) { build(&q, n, to); n_kept++; *k = (Kept){(u32)q.pc, (u32)q.pt, (u32)q.pr, (u32)q.pn, fmt ^ q.lit ^ q.small << 2, first, n, sig, full, to, ch, {0}, {0}, frame_no, frame_no}; for (int a = 0; a < 3; a++) { k->lo[a] = 1e30f; k->hi[a] = -1e30f; }
                 const u8 *pc = q.pc; float sc[3] = {sx / 32768, sy / 32768, sz / 32768}; for (u32 i = 0; i < n; i++, pc += q.cs) for (int a = 0; a < 3; a++) { float z = q.sh ? ((s16 *)pc)[a] * sc[a] : ((float *)pc)[a]; if (z < k->lo[a]) k->lo[a] = z; if (z > k->hi[a]) k->hi[a] = z; } }
         } else n_hit++;
-        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set) rec_add(k, type, sx, sy, sz); lo = k->lo; hi = k->hi; }
+        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set && prim != 4) rec_add(k, type, sx, sy, sz); lo = k->lo; hi = k->hi; }
     }
 #ifdef WHY
     static u32 why_n; if (!v && n_draw > 900 && (frame_no % 50) < 2 && why_n < 700) { why_n++; say("WHY pic %u set %x %x %x %x n %u prim %u fmt %x fixed %d small %d rec %d room %d\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)prim, (unsigned)fmt, fixed_set, q.small, rec_n, full_at == frame_no); }

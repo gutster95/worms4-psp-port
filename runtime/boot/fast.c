@@ -37,9 +37,142 @@ static void normals(u32 t) {                                   /* the ray's dire
     u32 *l = (u32 *)LIST0, cnt = (LIST1 - LIST0) / 4; float *o = *(float **)(t + 204); const float *v = &GF(0x987868); float x = v[0], y = v[1], z = v[2];
     for (u32 i = 0; i < cnt; i++) { NEAR(i) { const float *m = (float *)(*(u32 *)l[i] + 192); o[0] = x * m[0] + y * m[3] + z * m[6]; o[1] = x * m[1] + y * m[4] + z * m[7]; o[2] = x * m[2] + y * m[5] + z * m[8]; o += 3; } }
 }
+/* 1c94a0: both times at which a t^2 + b t + c = 0, -1 if there is none; the lower one is the result */
+static void roots(float *o, float c, float b, float a) {
+    if (fabsf(a) < 1.00000001e-7f) { o[0] = b == 0 ? -1.0f : -c / b; o[1] = -1.0f; return; }
+    float d = b * b - a * c * 4.0f, e = a * 2.0f; if (d < 0) { o[0] = o[1] = -1.0f; return; }
+    d = sqrtf(d); o[1] = (-b + d) / e; o[0] = (-b - d) / e;
+}
+/* ---------- a point, a flight and a ray against one piece of the land (1e3ec8, 1e4700, 1e5690) ----------
+   A piece is a grid of nx * nz columns with ny layers, turned and bent. The order of the calculations is the original's, so are the results, bit for bit
+   (EXTRA=-DCOLCHECK runs both and compares). */
+#define P32(a) (*(u32 *)(a))
+#define P8(a) (*(u8 *)(a))
+#define PF(a) (*(float *)(a))
+#define S8(a) (*(s8 *)((a) + D))
+typedef struct { u32 b, flags, cells; const float *A, *B, *H; const u32 *solid; const u8 *grid, *kind; int ny, stride, plain; float sx, sz; } Piece;
+static inline void piece_open(Piece *q, u32 ob, u32 b) {
+    q->b = b; q->flags = P32(ob + 20); q->A = (float *)(G32(0x80abfc) = P32(b + 400) + 64); q->B = (float *)(G32(0x80ac00) = P32(b + 396) + 64); q->H = (float *)(G32(0x80ac04) = P32(b + 428) + 64);
+    S8(0x80ac0c) = P8(b + 459); S8(0x80ac0d) = P8(b + 458); S8(0x80ac0e) = P8(b + 457); S8(0x80ac12) = P8(b + 453); S8(0x80ac13) = P8(b + 452);
+    q->ny = S8(0x80ac0d); q->stride = S8(0x80ac12); GF(0x80ac14) = q->sx = (float)S8(0x80ac0c); GF(0x80ac18) = (float)q->ny; GF(0x80ac1c) = q->sz = (float)S8(0x80ac0e);
+}
+static inline void piece_grid(Piece *q) {                      /* the original does this after the box */
+    u32 b = q->b, c = P32(b + 460); q->solid = (u32 *)(G32(0x8062c4) = P32(b + 440) + 64); G32(0x8062c8) = P32(c + 24); q->grid = (u8 *)(G32(0x8062c0) = c + 64); q->plain = !(P8(0x8062cc + D) = P8(b + 448)); q->kind = (u8 *)G32(0x806080);
+}
+static int point_in(const Piece *q, float *p) {                /* p is bent into the grid's space */
+    int ny = q->ny, k = (int)p[1]; if (!(-1 < k)) k = 0; if (ny - 1 < k) k = ny - 1; float t = p[1] - (float)k, X, Z;
+    if (q->flags >> 17 & 1) {
+        const float *a = q->A + 2 * k, *b = q->B + 2 * k; float s = 1.0f - t, l, h;
+        l = a[2] * t + a[0] * s; h = b[2] * t + b[0] * s; p[0] = (p[0] - l) / ((h - l) / q->sx + 1.0f);
+        l = a[3] * t + a[1] * s; h = b[3] * t + b[1] * s; p[2] = (p[2] - l) / ((h - l) / q->sz + 1.0f);
+    }
+    X = p[0]; Z = p[2]; if (!(0 <= X) || !(0 <= Z) || !(X < q->sx) || !(Z < q->sz)) return 0;
+    int x = (s8)(int)X, z = (s8)(int)Z; float fx = X - (float)x, fz = Z - (float)z; GF(0x80ac20) = fx; GF(0x80ac28) = fz;
+    if (q->flags >> 18 & 1) {
+        const float *c = q->H + x + z * q->stride, *n = c + q->stride; G32(0x80ac08) = (u32)c; float ux = 1.0f - fx, uz = 1.0f - fz;
+        p[1] -= (c[0] * ux + c[1] * fx) * uz + (n[0] * ux + n[1] * fx) * fz;
+    }
+    int iy = (int)p[1]; float fy = p[1] - (float)iy; GF(0x80ac24) = fy; if (!(0 <= p[1]) || !(iy < ny)) return 0; int y = (s8)iy;
+    const u32 *so = q->solid; if ((u32)x >= so[0] || (u32)z >= so[1] || (y & 0xe0) || !(so[3 + z * so[0] + x] >> y & 1)) return 0;
+    int n1 = ny + 1, layer = q->stride * n1; const u8 *g = q->grid + (z * q->stride + x) * n1 + y + 1; u32 a, b, c, d; P8(0x80ac2c + D) = 0;      /* the four corners above the point */
+    if (fx + fz < 0.5f) { if (!(g[0] & 0xee)) goto none; } else if (0.5f < fx - fz) { if (!(g[n1] & 0xdd)) goto none; }
+    else if (0.5f < fz - fx) { if (!(g[layer] & 0xbb)) goto none; } else if (1.5f < fx + fz) { if (!(g[layer + n1] & 0x77)) goto none; }
+    if (!q->plain) {
+        const u8 *m = q->kind; a = m[g[0]]; b = m[g[n1]]; c = m[g[layer]]; d = m[g[layer + n1]]; const float *E = &GF(0x7396a0), *K = &GF(0x739640), *M = &GF(0x739760); u32 all = (a + b + c + d) >> 1; float g0, g1, g2, g3, ox = 0, oz = 0;
+        if (fx < 0.5f) { if (fz < 0.5f) { g0 = K[a]; g1 = E[a + b]; g2 = E[a + c]; g3 = M[all]; } else { g0 = E[a + c]; g1 = M[all]; g2 = K[c]; g3 = E[c + d]; oz = 0.5f; } }
+        else { ox = 0.5f; if (fz < 0.5f) { g0 = E[a + b]; g1 = K[b]; g2 = M[all]; g3 = E[b + d]; } else { g0 = M[all]; g1 = E[b + d]; g2 = E[c + d]; g3 = K[d]; oz = 0.5f; } }
+        float u = fx - ox, w = fz - oz; u += u; w += w; g1 -= g0; g2 -= g0; g3 -= g1 + g2 + g0; float h = g0 + u * g1; h += w * g2; h += u * w * g3; GF(0x80ac40) = h; if (h < fy) return 0;
+    }
+    S8(0x80ac0f) = x; S8(0x80ac10) = y; S8(0x80ac11) = z; return 1;
+none: P8(0x80ac2c + D) = 1; return 0;
+}
+static inline void turn(float *o, const float *m, const float *v) { for (int i = 0; i < 3; i++) o[i] = v[0] * m[i] + v[1] * m[3 + i] + v[2] * m[6 + i]; }
+static inline void turn_point(float *o, u32 b, const float *v) { const float *m = (float *)(b + 192), *w = (float *)(b + 288); for (int i = 0; i < 3; i++) o[i] = v[0] * m[i] + v[1] * m[3 + i] + v[2] * m[6 + i] + m[9 + i] + w[i]; }
+static inline int in_box(u32 b, const float *p) { const float *lo = (float *)(b + 360), *hi = (float *)(b + 348); return (lo[0] <= p[0]) | (lo[1] <= p[1]) << 5 | (lo[2] <= p[2]) << 2 | (p[0] <= hi[0]) << 1 | (p[1] <= hi[1]) << 4 | (p[2] <= hi[2]) << 3; }
+static inline int as_int(float f) { union { float f; int i; } u = {f}; return u.i; }
+/* on to the next crossing of a side of the box; sides crossed at the same time together */
+#define NEXT(most) do { mask ^= bit[i]; now = t[i]; i++; } while (i < (most) && t[i] <= now)
+static inline int no_piece(u32 ob) { return P8(0x5b7fb0 + D) && !(P32(ob + 20) >> 21 & 1); }
+static inline void put3(u32 a, const float *v) { float *o = &GF(a); o[0] = v[0]; o[1] = v[1]; o[2] = v[2]; }
+static void land_cell(u32 ob) { *(u16 *)(0x805dc8 + D) = *(u16 *)(ob + 18) + S8(0x80ac10) + (S8(0x80ac0f) + S8(0x80ac11) * S8(0x80ac0c)) * S8(0x80ac0d); }
+/* 1e4700: P + V t + A t t / 2, up to the present end of the time */
+static void flight(u32 ob) {
+    if (no_piece(ob) || !(P32(ob + 20) >> 19 & 1)) return;
+    u32 b = P32(ob); Piece q; const float *P = &GF(0x987858), *V = &GF(0x987868), *A = &GF(0x989490); float p[3], v[3], a[3], t[14], o[3], hit[3], miss[3], unit = GF(0x806218), end = (float)G32(0x80621c) * unit, step = PF(b + 420) * 0.5f, all = end * 0.49000001f;
+    turn_point(p, b, P); turn(v, (float *)(b + 192), V); turn(a, (float *)(b + 192), A); for (int k = 0; k < 3; k++) a[k] *= 0.5f; piece_open(&q, ob, b);
+    u8 bit[14] = {0}; int mask, i = 0;
+    if (all < step) { t[0] = end; t[1] = end + end; step = all; mask = 63; }
+    else {
+        const float *lo = (float *)(b + 360), *hi = (float *)(b + 348); mask = in_box(b, p);
+        for (int k = 0; k < 3; k++) { roots(t + 2 * k, p[k] - lo[k], v[k], a[k]); roots(t + 6 + 2 * k, p[k] - hi[k], v[k], a[k]); } t[12] = end; memcpy(bit, (u8 *)(0x5b7fc0 + D), 13);
+        for (int k = 1; k < 13; k++) { float x = t[k]; u8 y = bit[k]; int j = k; while (j && as_int(x) < as_int(t[j - 1])) { t[j] = t[j - 1]; bit[j] = bit[j - 1]; j--; } t[j] = x; bit[j] = y; }
+    }
+    while (i < 13 && t[i] <= 0) i++;
+    piece_grid(&q); float now = 0, at; if (i == 13) return;
+#define AT(o, x) { float s = (x) * (x); for (int k = 0; k < 3; k++) o[k] = p[k] + v[k] * (x) + a[k] * s; }
+    while (now < end && i < 13) {
+        if (mask == 63) {
+            float w = (t[i] - now) * 0.5f; if (step < w) w = step; now -= w * 0.05f; if (now < 0) now = 0; at = now;
+            if (now < t[i]) { int last = 0; do {
+                AT(o, now) if (point_in(&q, o)) {
+                    memcpy(hit, o, 12);
+                    if (0 < now && P8(0x806220 + D)) {         /* closer: five times the half */
+                        float l = now - w, h = now; if (!(0 < l)) l = 0; AT(miss, l) point_in(&q, miss);
+                        for (int k = 0; k < 5; k++) { float m = (l + h) * 0.5f; AT(o, m) if (point_in(&q, o)) { memcpy(hit, o, 12); h = m; } else { memcpy(miss, o, 12); l = m; } } at = l;
+                    } else { P8(0x806221 + D) = 1; memcpy(miss, o, 12); }
+                    if (at < 0) at = 0; float n = at / unit; if (!(n < GF(0x80605c))) return; int k = (int)n; GF(0x80605c) = n; G32(0x80621c) = k + 1; G32(0x805a34) = k;
+                    float s = at * at * 0.5f, x[3]; for (int j = 0; j < 3; j++) x[j] = P[j] + V[j] * at + A[j] * s; put3(0x9874b8, x); put3(0x9894a0, hit); *(u16 *)(0x805a62 + D) = *(u16 *)(ob + 16);
+                    for (int j = 0; j < 3; j++) x[j] = V[j] + A[j] * at; put3(0x9894b0, miss); put3(0x9894c0, x); land_cell(ob); S8(0x806224) = S8(0x80ac10); S8(0x806223) = S8(0x80ac0f); S8(0x806222) = S8(0x80ac11); return;
+                }
+                at = now; now += w; if (now == at || t[i] <= now) { if (last) last = 0; else { now = t[i]; last = 1; } }
+            } while (now < t[i] || last); }
+        }
+        NEXT(13);
+    }
+}
+/* 1e5690: P + V t, d = V in the piece's space */
+static void straight(u32 ob, const float *d) {
+    if (no_piece(ob)) return;
+    u32 b = P32(ob); Piece q; const float *P = &GF(0x987858), *V = &GF(0x987868); float p[3], t[8], unit = GF(0x806218), end = (float)G32(0x805a34) * unit, step = PF(b + 420) * 0.5f, all = end * 0.49000001f;
+    turn_point(p, b, P); piece_open(&q, ob, b); u8 bit[8] = {0}; int mask, i = 0;
+    if (all < step) { t[0] = end; t[1] = end + end; step = all; mask = 63; }
+    else {
+        const float *lo = (float *)(b + 360), *hi = (float *)(b + 348); mask = in_box(b, p); const u8 *bits = (u8 *)(0x5b7fc0 + D); float r[7];
+        for (int k = 0; k < 3; k++) { r[k] = d[k] == 0 ? -1.0f : -(p[k] - lo[k]) / d[k]; r[3 + k] = d[k] == 0 ? -1.0f : -(p[k] - hi[k]) / d[k]; } r[6] = end;
+        int left = 127; for (int n = 0; n < 7; n++) { int m = 0x7fffffff, w = 0; for (int k = 0; k < 7; k++) if (left >> k & 1 && as_int(r[k]) <= m) { m = as_int(r[k]); w = k; } left &= ~(1 << w); t[n] = r[w]; bit[n] = bits[2 * w]; }
+    }
+    while (i < 7 && t[i] < 0) i++;
+    piece_grid(&q); float now = 0, at; if (i == 7) return;
+    while (now < end && i < 7) {
+        if (mask == 63 && now < t[i]) { at = now; do {
+            float o[3]; for (int k = 0; k < 3; k++) o[k] = p[k] + d[k] * now;
+            if (point_in(&q, o)) {
+                int n = (int)(at / unit); if ((u32)n >= G32(0x805a34)) return; float x[3]; for (int k = 0; k < 3; k++) x[k] = P[k] + V[k] * at; put3(0x9874b8, x); GF(0x80605c) = (float)n; G32(0x805a34) = n; land_cell(ob); return;
+            }
+            at = now; now += step;
+        } while (now < t[i]); }
+        NEXT(7);
+    }
+}
+#ifdef COLCHECK
+static const u32 col_out[][2] = {{0x805a34, 4}, {0x805a60, 4}, {0x805dc8, 4}, {0x80605c, 4}, {0x806218, 16}, {0x8062c0, 16}, {0x80abfc, 52}, {0x9874b8, 12}, {0x9894a0, 48}}; static u32 col_n[2], col_hit[2], col_bad[2];
+static void col_copy(u8 *s, int in) { for (int i = 0; i < 9; i++) { u8 *a = (u8 *)(col_out[i][0] + D); if (in) memcpy(a, s, col_out[i][1]); else memcpy(s, a, col_out[i][1]); s += col_out[i][1]; } }
+static void col_check(int w, u32 fn, u32 ob, u32 dir, u32 gp) {
+    u8 s0[160] __attribute__((aligned(8))), s1[160] __attribute__((aligned(8))), s2[160] __attribute__((aligned(8))); memset(s0, 0, 160); memset(s1, 0, 160); memset(s2, 0, 160); col_copy(s0, 0); u32 io[13] = {0}; io[0] = ob; io[1] = dir; io[12] = gp; game_call(fn + D, io); col_copy(s1, 0); col_copy(s0, 1);
+    if (w) straight(ob, (float *)dir); else flight(ob); col_copy(s2, 0); col_n[w]++; col_hit[w] += memcmp(s0 + 12, s1 + 12, 4) != 0;
+    if (memcmp(s1, s2, 160) && col_bad[w]++ < 12) { say("COL %d differs:", w); for (int i = 0; i < 40; i++) if (memcmp(s1 + 4 * i, s2 + 4 * i, 4)) say(" word %d %08x %08x (%08x)", i, (unsigned)((u32 *)s1)[i], (unsigned)((u32 *)s2)[i], (unsigned)((u32 *)s0)[i]); say("\n"); }
+    if ((col_n[0] + col_n[1]) % 20000 == 0) say("COLCHECK flights %u, hits %u, different %u; rays %u, hits %u, different %u\n", (unsigned)col_n[0], (unsigned)col_hit[0], (unsigned)col_bad[0], (unsigned)col_n[1], (unsigned)col_hit[1], (unsigned)col_bad[1]);
+}
+#endif
 static void tests(Frame *f, u32 t, u32 fn, int with) {
     u32 *l = (u32 *)LIST0, cnt = (LIST1 - LIST0) / 4, o = *(u32 *)(t + 204);
-    for (u32 i = 0; i < cnt; i++) { NEAR(i) { u32 a = l[i]; if (*(u32 *)(a + 20) >> 19 & 1) { u32 io[13] = {0}; io[0] = a; io[1] = with ? o : 0; io[12] = f->r[28]; game_call(fn + D, io); G32(0x805f14)++; } o += 12; } }
+    for (u32 i = 0; i < cnt; i++) { NEAR(i) { u32 a = l[i]; if (*(u32 *)(a + 20) >> 19 & 1) {
+#ifdef COLCHECK
+        if (fn != 0x1e5f68) col_check(fn == 0x1e5690, fn, a, with ? o : 0, f->r[28]); else
+#else
+        if (fn == 0x1e4700) flight(a); else if (fn == 0x1e5690) straight(a, (float *)o); else
+#endif
+        { u32 io[13] = {0}; io[0] = a; io[1] = with ? o : 0; io[12] = f->r[28]; game_call(fn + D, io); } G32(0x805f14)++; } o += 12; } }
 }
 u32 fast_1f0478(Frame *f, Ctx *c) { u32 t = f->r[4]; tree_mark(t, 0); normals(t); tests(f, t, 0x1e5690, 1); return 0; }
 u32 fast_1f05f0(Frame *f, Ctx *c) { u32 t = f->r[4]; tree_mark(t, 0); normals(t); tests(f, t, 0x1e5f68, 1); return 0; }
@@ -509,12 +642,6 @@ static inline int land_below(Land *l, float x, float y, float z) {      /* is th
 }
 /* 1c6230(land, point) */
 u32 n_height(u32 o, const float *p) { Land l; land_open(&l, o); u32 r = land_below(&l, p[0], p[1], p[2]); land_close(&l); return r; }
-/* 1c94a0: both times at which a t^2 + b t + c = 0, -1 if there is none; the lower one is the result */
-static void roots(float *o, float c, float b, float a) {
-    if (fabsf(a) < 1.00000001e-7f) { o[0] = b == 0 ? -1.0f : -c / b; o[1] = -1.0f; return; }
-    float d = b * b - a * c * 4.0f, e = a * 2.0f; if (d < 0) { o[0] = o[1] = -1.0f; return; }
-    d = sqrtf(d); o[1] = (-b + d) / e; o[0] = (-b - d) / e;
-}
 /* 1c6800(land): the flying object at P with speed V and acceleration A against the height field, up to the present end of the time */
 u32 n_parabola(u32 o) {
     static const u8 sides[13] = {1, 1, 0x20, 0x20, 4, 4, 2, 2, 0x10, 0x10, 8, 8, 0};

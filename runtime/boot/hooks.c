@@ -256,6 +256,12 @@ static void o_turn(Frame *f, Ctx *c) { u32 *t = (u32 *)f->r[19]; say("object tur
 /* once per picture, in the middle of functions: the complete way through emu_tramp */
 static const struct { u32 a; void (*o)(Frame *, Ctx *); } observers[] = { {0x3d1eb0, o_g0}, {0x3d2820, gx_end}, {0x3d0d58, gx_clear} };
 /* at the start of functions, often: the light way */
+/* The game sets a named text of its data bank. "map.txt" (tests) names the level of the next match, such as Multi.CarpetCapers. */
+static char map_name[40];
+static void o_text(Frame *f, Ctx *c) {
+    const char *name = *(const char **)f->r[4], *v = (const char *)f->r[5]; if (!name || !v) return; int use = !strcmp(name, "WXD.Level.Current") && v[0]; if (!use && strncmp(name, "Land.", 5) && strncmp(name, "WXD.Level", 9)) return;
+    say("map: %s = %s from %06x\n", name, v, (unsigned)(f->r[31] - D)); if (use && map_name[0]) f->r[5] = (u32)map_name;
+}
 /* The file "seed.txt" fixes the start value of the random numbers: the same scene in every run, for measurements. */
 u32 seed;
 static void o_seed(Frame *f, Ctx *c) { static int n; if (n++ < 24) say("random numbers start at %08x, asked by %06x\n", (unsigned)f->r[4], (unsigned)(f->r[31] - D)); if (seed) f->r[4] = seed; }
@@ -274,7 +280,7 @@ static const struct { u32 a; void (*o)(Frame *, Ctx *); } light[] = {
 #ifdef PLANCHECK
     {0x102f68, o_reach},
 #endif
-    {0x104908, o_plan_end}, {0x3b25a8, o_time_step}, {0x4fc0a8, o_lua_gc}, {0x3be228, o_seed}, {0x3be358, o_seed}, {0x3be490, o_seed}, {0x559930, o_seed}, {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
+    {0x104908, o_plan_end}, {0x0251f80, o_text}, {0x3b25a8, o_time_step}, {0x4fc0a8, o_lua_gc}, {0x3be228, o_seed}, {0x3be358, o_seed}, {0x3be490, o_seed}, {0x559930, o_seed}, {0x3d4808, gx_light0}, {0x3d4890, gx_light} };
 extern void hook_tramp(void), obs_tramp(void); extern int fixed_set;
 /* fast.c: rewritten hot functions; the file "slow.txt" leaves them out, for comparisons */
 extern u32 fast_tree(Frame *, Ctx *), fast_1f0478(Frame *, Ctx *), fast_1f05f0(Frame *, Ctx *), fast_1f3e10(Frame *, Ctx *), fast_1f3ed8(Frame *, Ctx *);
@@ -330,6 +336,7 @@ void time_report(u32 pictures) {
 void hooks_install(void) {
     { extern void fast_init(void); fast_init(); }
     { SceUID o = sceIoOpen("seed.txt", PSP_O_RDONLY, 0); char t[12] = {0}; unsigned v = 0; if (o >= 0) { sceIoRead(o, t, 11); sceIoClose(o); sscanf(t, "%u", &v); seed = v; } }
+    { SceUID o = sceIoOpen("map.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, map_name, sizeof map_name - 1); sceIoClose(o); map_name[strcspn(map_name, "\r\n ")] = 0; } }
     for (unsigned i = 0; i < sizeof direct / sizeof *direct; i++) { u32 *t = (u32 *)(direct[i].a + D); t[0] = 2u << 26 | ((u32)direct[i].to >> 2 & 0x3ffffff); t[1] = 0; }
     u32 *p = (u32 *)HOOK_CODE;
     for (unsigned i = 0; i < sizeof observers / sizeof *observers; i++) {
