@@ -266,3 +266,13 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * Game with real time (no `seed.txt`), brake 120, 29 s of a match on the heaviest map: 2 pictures of about 870 came one vblank late. Game clock: 10,010 ms in 10,009 ms.
 * A function named in `hooks.c` with a leading zero (0x01c8c60) is moved to the hot area by the next translation, and a hook at its old place never runs. Only good for functions that are not hot.
 * Left: the first second after loading (many vertices converted for the first time), 219c38 (oil drum, 6-20 ms once), 3b7860 (messages, 7-12 ms when a weapon is fired or a crate falls).
+
+### Loading a map (PPSSPP, StormTheCastle, 3.97 -> 3.79 s of CPU time in the long picture)
+* The computer player's jump tables (119a70): for every step of time it took a root and a division for each cell. Now the distances are kept and only cells in the ring of the step are
+  looked at (`n_jump_step`): 174 -> 35 ms, both tables equal (`EXTRA=-DJUMPCHECK`, with `-DOLDJUMPS` the original). They do not depend on the map.
+* The points of the land's surface (1a18e8) in C (`n_surface`): meshes 1121 -> 1077 ms only; 750 pieces with 69,439 points equal (`EXTRA=-DMESHCHECK`). Not worth going on this way: the rest is
+  spread over the cells (1a0d08) and the building of strips (2659f8, 266b28, 267900).
+* What is left, in ms: meshes 1078, lights and textures of the pieces (1e0e10) 186, light on the land (1c8c60) 215, worms (2a6458) 130, 3b7898 136, finding templates by name (3b1890) about 100.
+  The next real step would be to keep finished meshes in a file, as with the walk map.
+* Last check with brake 120 and `seed.txt`, about 18 s of a match after the first second: StormTheCastle 16 late pictures, all in the explosions; ReSubmission 5, four of them in the second second.
+  The first second after loading has 7 to 8 late ones on both.
