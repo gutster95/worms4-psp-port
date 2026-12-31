@@ -924,6 +924,36 @@ int carve_hook(void) {
     (void)b; return 1;
 }
 
+/* The triangles of a piece are put into strips, one for each material, in two passes: the first (2649e8) only counts and keeps the last four points, the second (264520) writes.
+   A triangle that shares the last two points adds one point, any other a few doubled ones. set: numbers of two materials, the lower byte the ground, the upper one what grows on it;
+   the second byte of a point's colour word says how much of the upper one there is. The original needed four calls and a dozen checks of the bounds for each triangle. */
+static inline void strip_add(u32 a, u32 b, u32 c, u16 *q, u16 *count, u32 keep_order, u32 mask) {
+    u32 n = *count;
+    if (n && q[(n - 2) & mask] == a && q[(n - 1) & mask] == b) { q[n & mask] = c; *count = n + 1; return; }
+    if (n && q[(n - 1) & mask] != a) { u32 last = q[(n - 1) & mask]; q[n & mask] = last; q[(n + 1) & mask] = a; q[(n + 2) & mask] = a; n += 3; if (!keep_order) q[n++ & mask] = a; }
+    else { q[n++ & mask] = a; if (!keep_order) q[n++ & mask] = a; }
+    q[n++ & mask] = b; q[n++ & mask] = c; *count = n;
+}
+u32 n_strip_count(u32 a, u32 b, u32 c, u32 list, u32 count, u32 keep) { strip_add(a & 0xffff, b & 0xffff, c & 0xffff, (u16 *)W32(list, 0), (u16 *)count, keep, 3); return 0; }              /* 2649e8 */
+u32 n_strip_write(u32 a, u32 b, u32 c, u32 list, u32 count, u32 keep) { strip_add(a & 0xffff, b & 0xffff, c & 0xffff, (u16 *)W32(list, 0), (u16 *)count, keep, ~0u); return 0; }          /* 264520 */
+static inline void strip_tri(u32 s, u32 ground, u32 above, int a, int b, int c) {
+    const u32 *col = (u32 *)W32(s, 820); u32 x = col[a] & 0xff00, y = col[b] & 0xff00, z = col[c] & 0xff00, mask = W32(s, 40) == 0x02649e8 + D ? 3 : ~0u;
+    if (!(x > 0xfd00 && y > 0xfd00 && z > 0xfd00)) { u32 i = B8(s, ground); strip_add(a & 0xffff, b & 0xffff, c & 0xffff, (u16 *)W32(W32(s, 2452) + 12 * i, 0), (u16 *)(W32(s, 2512) + 2 * i), 1, mask); }
+    if (x | y | z) { u32 i = B8(s, above); strip_add(a & 0xffff, b & 0xffff, c & 0xffff, (u16 *)W32(W32(s, 2524) + 12 * i, 0), (u16 *)(W32(s, 2584) + 2 * i), 1, mask); }
+}
+u32 n_tri(u32 s, u32 set, u32 a, u32 b, u32 c) { strip_tri(s, 916 + (set & 255), 1684 + (set >> 8 & 255), (s16)a, (s16)b, (s16)c); return 0; }          /* 265238 */
+u32 n_tri2(u32 s, u32 set, u32 a, u32 b, u32 c) { strip_tri(s, 1428 + (set & 255), 2196 + (set >> 8 & 255), (s16)a, (s16)b, (s16)c); return 0; }        /* 265408 */
+/* 264ee0: the triangles of one side of a cell from a table: {how many, ?}, then for each three points and a cell. The materials of the cells are kept as runs {length, set}; s + 24 is a place in them. */
+u32 n_tris(u32 s, u32 points, u32 z, const s32 *t, u32 x, u32 y) {
+    u32 base = points + 72 * x + 1296 * y; s32 at = x + 32 * y + (z << 10), n = *t; t += 2;
+    for (; n > 0; n--, t += 4) {
+        u32 a = H16(base + 4 * t[0], 2), b = H16(base + 4 * t[1], 2), c = H16(base + 4 * t[2], 2); s32 d = at + t[3] - (s32)W32(s, 36), rest = (s32)W32(s, 32) + d, i = W32(s, 28); const u16 *run = (u16 *)W32(s, 24);
+        W32(s, 36) += d; if (rest < 0) do rest += run[2 * --i]; while (rest < 0); else while (rest >= run[2 * i]) rest -= run[2 * i++];
+        W32(s, 28) = i; W32(s, 32) = rest; u32 set = run[2 * i + 1]; strip_tri(s, 1172 + (set & 255), 1940 + (set >> 8), a, b, c);
+    }
+    return 0;
+}
+
 /* 1a18e8: the points of one piece of the land's surface. The cells are the original's (1a12a8, one call for each slice), as are the triangles (267ff8); here is what lies between:
    every point is moved by the land's shape and turned into the piece's own space, the height rounded to eighths. Then the row of the strips' places. */
 extern u32 node_call8(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h, u32 fn);
@@ -934,7 +964,17 @@ static u32 n_by_c; static void mesh_sum(u32 s) {
 }
 u32 mesh_seen(u32 s, u32 a, u32 b) { mesh_sum(s); return node_call3(s, a, b, 0x0267ff8 + D); }
 #endif
+#ifdef STRIPCHECK
+static void strip_sum(u32 s, int pass) {          /* the strips' lengths, after the second pass also what is in them */
+    extern void say(const char *, ...); static u32 h = 2166136261u, k, points; u32 m = (s32)(W32(s, 2516) - W32(s, 2512)) >> 1; for (u32 i = 0; i < m; i++) for (int j = 0; j < 2; j++) {
+        u32 n = H16(W32(s, j ? 2584 : 2512) + 2 * i, 0); h = (h ^ n) * 16777619u; if (pass == 2) { const u16 *q = (u16 *)W32(W32(s, j ? 2524 : 2452) + 12 * i, 0); points += n; while (n--) h = (h ^ *q++) * 16777619u; } }
+    if (++k % 50 == 0 || k < 5 || k > 1440) { u32 g = sum(2166136261u, (void *)W32(s, 808), 3 * H16(s, 2634)); say("STRIPCHECK %u, pass %d: %u places, sum %08x; %u points, sum %08x\n", (unsigned)k, pass, (unsigned)points, (unsigned)h, (unsigned)H16(s, 2634), (unsigned)g); }
+}
+#endif
 u32 n_surface(u32 s, u32 to, u32 way) {
+#ifdef STRIPCHECK
+    { static int once; if (once++) strip_sum(s, 2); }
+#endif
     if (B8(s, 672)) node_call(s, to, 0x01b11b8 + D);
     u32 m = (s32)(W32(s, 2516) - W32(s, 2512)) >> 1; memset((void *)W32(s, 2512), 0, 2 * m); memset((void *)W32(s, 2584), 0, 2 * m);
     u32 mark = W32(s, 868) + 91, cell = 343, row = W32(s, 632), odd = B8(s, 2928); H16(s, 2632) = 0; H16(s, 2634) = 0; memset((void *)W32(s, 2644), 255, 11664);
@@ -952,7 +992,11 @@ u32 n_surface(u32 s, u32 to, u32 way) {
 #ifdef MESHCHECK
     n_by_c++; mesh_sum(s);
 #endif
-    node_call3(s, to, way, 0x0267ff8 + D); return 0;
+    node_call3(s, to, way, 0x0267ff8 + D);
+#ifdef STRIPCHECK
+    strip_sum(s, 1);
+#endif
+    return 0;
 }
 
 /* ---------- work an explosion leaves behind ----------

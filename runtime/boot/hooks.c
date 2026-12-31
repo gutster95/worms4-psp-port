@@ -32,12 +32,23 @@ static int read_sectors(u32 lbn, u32 n, char *to) {
         memset(to, 0, n * 2048); sceIoLseek32(fd[i], (lbn - disc[i].lbn) * 2048, PSP_SEEK_SET); return sceIoRead(fd[i], to, n * 2048); }
     return -1;
 }
+/* One sector or a part of it. The sound library reads in pieces of 16 to 64 bytes, a search for a file sector by sector: each took 1 to 8 ms on the PSP. So 32 KB are read at once and kept. */
+static int read_part(u32 lbn, u32 from, u32 n, char *to) {
+    enum { BLOCKS = 2 }; static struct { u32 first, used; char *d; } block[BLOCKS]; extern void *gx_memory(u32); static u32 clock; static SceUID one = -1; if (one < 0) one = sceKernelCreateSema("sectors", 0, 1, 1, 0);
+    u32 first = lbn & ~15; int k = 0, r = 1; sceKernelWaitSema(one, 1, 0);
+    if (!block[0].d) { char *m = gx_memory(BLOCKS * 32768 + 64); if (m) for (int i = 0; i < BLOCKS; i++) block[i].d = (char *)(((u32)m + 63) & ~63) + i * 32768; }
+    while (k < BLOCKS && (!block[k].used || block[k].first != first)) k++;
+    if (k == BLOCKS && block[0].d) { k = 0; for (int i = 1; i < BLOCKS; i++) if (block[i].used < block[k].used) k = i; block[k].used = 0; if (read_sectors(first, 16, block[k].d) == 16 * 2048) block[k].first = first; else k = BLOCKS; }
+    if (k < BLOCKS) { block[k].used = ++clock; memcpy(to, block[k].d + (lbn - first) * 2048 + from, n); }
+    else { static char sec[2048] __attribute__((aligned(64))); r = read_sectors(lbn, 1, sec); if (r > 0) memcpy(to, sec + from, n); }        /* no image, or its end */
+    sceKernelSignalSema(one, 1); return r;
+}
 /* Files of the disc by name: "disc/<path>" if it lies there, else the directory of the image */
 typedef struct { u32 lbn, size, pos; SceUID fd; } DFile; static DFile dfile[32];
 static int iso_find(const char *path, u32 *lbn, u32 *size) {
-    static char sec[2048] __attribute__((aligned(64))); if (read_sectors(16, 1, sec) <= 0) return 0; u32 l, n; memcpy(&l, sec + 158, 4); memcpy(&n, sec + 166, 4);
+    static char sec[2048] __attribute__((aligned(64))); if (read_part(16, 0, 2048, sec) <= 0) return 0; u32 l, n; memcpy(&l, sec + 158, 4); memcpy(&n, sec + 166, 4);
     for (;;) { while (*path == '/') path++; int k = strcspn(path, "/"), last = !path[k], hit = 0;
-        for (u32 s = 0; s < (n + 2047) / 2048 && !hit; s++) { if (read_sectors(l + s, 1, sec) <= 0) return 0;
+        for (u32 s = 0; s < (n + 2047) / 2048 && !hit; s++) { if (read_part(l + s, 0, 2048, sec) <= 0) return 0;
             for (int o = 0; o < 2048 && sec[o]; o += (u8)sec[o]) { int m = (u8)sec[o + 32]; char *nm = sec + o + 33; if (m < k || strncasecmp(nm, path, k) || (m > k && nm[k] != ';')) continue; memcpy(&l, sec + o + 2, 4); memcpy(&n, sec + o + 10, 4); hit = 1; break; } }
         if (!hit) return 0;
         if (last) { *lbn = l; *size = n; return 1; } path += k; }
@@ -56,8 +67,8 @@ static int d_tell(int h) { return h < 1 || h > 32 ? -1 : (int)dfile[h - 1].pos; 
 static int d_read(int h, int n, char *to) {
     DFile *f = &dfile[h - 1]; if (h < 1 || h > 32) return -1; if (n > (int)(f->size - f->pos)) n = f->size - f->pos; if (n <= 0) return 0;
     if (f->fd >= 0) { sceIoLseek32(f->fd, f->pos, PSP_SEEK_SET); n = sceIoRead(f->fd, to, n); f->pos += n; return n; }
-    static char sec[2048] __attribute__((aligned(64))); int left = n;
-    while (left > 0) { u32 o = f->pos & 2047, l = f->lbn + f->pos / 2048; int k; if (o || left < 2048) { k = 2048 - o; if (k > left) k = left; if (read_sectors(l, 1, sec) < 0) return -1; memcpy(to, sec + o, k); } else { k = left & ~2047; if (read_sectors(l, k / 2048, to) < 0) return -1; }
+    int left = n;
+    while (left > 0) { u32 o = f->pos & 2047, l = f->lbn + f->pos / 2048; int k; if (o || left < 2048) { k = 2048 - o; if (k > left) k = left; if (read_part(l, o, k, to) < 0) return -1; } else { k = left & ~2047; if (read_sectors(l, k / 2048, to) < 0) return -1; }
         to += k; left -= k; f->pos += k; }
     return n;
 }
@@ -183,9 +194,9 @@ void dbl_test(void) {
 static const struct { u32 a; void *to; } direct[] = { DOUBLES {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset},
     {0x47c758, sal_deliver}, {0x4bf5f0, d_open}, {0x4bf678, d_close}, {0x4beaa8, d_read}, {0x4bf6f0, d_seek}, {0x4bf7f0, d_tell} };   /* the sound library's file access */
 /* fast.c, entered like the C library; "slow.txt" can leave them out */
-extern void n_node(void), n_land(void), n_corners(void), n_corners_box(void), n_shade_land(void), n_places(void), n_craters(void), n_surface(void), n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_figure(void), n_balls(void), n_view(void), n_schedule(void), n_plan(void), n_wait(void), n_search(u32, u32), n_sema_signal(u32), n_sema_wait(u32), n_sema_poll(u32), n_camera(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void);
+extern void n_node(void), n_land(void), n_corners(void), n_corners_box(void), n_shade_land(void), n_places(void), n_craters(void), n_surface(void), n_strip_count(void), n_strip_write(void), n_tri(void), n_tri2(void), n_tris(void), n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_figure(void), n_balls(void), n_view(void), n_schedule(void), n_plan(void), n_wait(void), n_search(u32, u32), n_sema_signal(u32), n_sema_wait(u32), n_sema_poll(u32), n_camera(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void);
 static const struct { u32 a; void *to; } quick[] = { {0x4343c8, n_node}, {0x1df4f0, n_ray}, {0x473dd0, n_mapat}, {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds}, {0x1c6230, n_height}, {0x1c6800, n_parabola}, {0x3cabc0, n_shape},
-    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x1ebd30, n_land}, {0x1e2cf0, n_corners}, {0x1e2ed8, n_corners_box}, {0x1c8c60, n_shade_land}, {0x11aee8, n_places}, {0x1eb9a0, n_craters}, {0x1a18e8, n_surface}, {0x3cbeb0, n_direct}, {0x3f0430, n_figure}, {0x58c3f0, n_schedule}, {0x436ba0, n_view}, {0x42e180, n_balls}, {0x53a6c0, n_sema_signal}, {0x53a6d0, n_sema_signal}, {0x53a6e0, n_sema_wait}, {0x53a6f0, n_sema_poll}, {0x53a700, n_sema_poll}, {0x3d0db8, n_wait}, {0x108380, n_plan}, {0x101fe8, n_search}, {0x2d36d8, n_camera} };   /* 0x145110 has to stay in place for n_camera */
+    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x1ebd30, n_land}, {0x1e2cf0, n_corners}, {0x1e2ed8, n_corners_box}, {0x1c8c60, n_shade_land}, {0x11aee8, n_places}, {0x1eb9a0, n_craters}, {0x1a18e8, n_surface}, {0x2649e8, n_strip_count}, {0x264520, n_strip_write}, {0x265238, n_tri}, {0x265408, n_tri2}, {0x264ee0, n_tris}, {0x3cbeb0, n_direct}, {0x3f0430, n_figure}, {0x58c3f0, n_schedule}, {0x436ba0, n_view}, {0x42e180, n_balls}, {0x53a6c0, n_sema_signal}, {0x53a6d0, n_sema_signal}, {0x53a6e0, n_sema_wait}, {0x53a6f0, n_sema_poll}, {0x53a700, n_sema_poll}, {0x3d0db8, n_wait}, {0x108380, n_plan}, {0x101fe8, n_search}, {0x2d36d8, n_camera} };   /* 0x145110 has to stay in place for n_camera */
 /* Observers: run before the original function, which then continues normally (its first two instructions must not branch). */
 static void o_alloc(Frame *f, Ctx *c) {                        /* 4f4080: allocate(size, alignment, ...) */
     if (f->r[5] > 0x10000 || f->r[4] > 0x1000000) { say("strange allocation: size %x alignment %x\n", (unsigned)f->r[4], (unsigned)f->r[5]); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }
