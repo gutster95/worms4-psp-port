@@ -739,6 +739,53 @@ out:
     return r;
 }
 
+/* ---------- the computer player's map of where a worm can stand ----------
+   While a level loads, 117650 looks at every cell of the land with nine rays straight down (1186d0), 1.7 s on StormTheCastle. For the same land the answers are the same, so they are kept in
+   walk/<sum over the land>.bin next to the program and read the next time. Every entry holds its question too (point and direction); from the first one that does not fit, everything
+   is computed as in the original. During the match (after explosions) 1186d0 is asked as ever. EXTRA=-DWALKCHECK computes all of them and compares. */
+typedef struct { float p[3], dy, a, b; u32 r, kind; } Cellnote;
+#define WALKS 16000
+static Cellnote *walk; static u32 walk_n, walk_have, walk_at, walk_sum, walk_bad, walk_t; static int walk_on;
+extern u32 node_call6(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 fn); extern char home[]; extern void *gx_memory(u32 n); extern void gx_release(void *p);
+static void walk_name(char *s, int n) { snprintf(s, n, "%s/walk/%08x.bin", home, (unsigned)walk_sum); }
+static u32 sum(u32 h, const void *p, u32 words) { const u32 *w = p; while (words--) h = (h ^ *w++) * 16777619u; return h; }
+u32 n_cell(u32 me, const float *p, const float *dir, float *b, float *a, u8 *kind) {
+    Cellnote *c = walk_on && walk && walk_at < WALKS ? walk + walk_at : 0;
+    int known = c && walk_at < walk_have && !memcmp(c->p, p, 12) && c->dy == dir[1];
+    if (c && !known) walk_have = 0;
+#ifndef WALKCHECK
+    if (known) { walk_at++; *a = c->a; *b = c->b; if (c->kind < 256) *kind = c->kind; return c->r; }
+#endif
+    u8 was = *kind; *kind = 0xee; float q[3] = {p[0], p[1], p[2]}, dy = dir[1]; u32 r = node_call6(me, (u32)p, (u32)dir, (u32)b, (u32)a, (u32)kind, 0x1186d0 + D); u32 k = *kind == 0xee ? 256 : *kind; if (k == 256) *kind = was;
+#ifdef WALKCHECK
+    if (known) { walk_at++; if (c->r != r || c->kind != k || memcmp(&c->a, a, 4) || memcmp(&c->b, b, 4)) walk_bad++; return r; }
+#endif
+    if (c) { memcpy(c->p, q, 12); c->dy = dy; c->a = *a; c->b = *b; c->r = r; c->kind = k; walk_n = ++walk_at; } return r;
+}
+static void walk_open(void) {
+    char s[160]; const u32 *list = (u32 *)LIST0; u32 n = (LIST1 - LIST0) / 4, h = 2166136261u; walk_t = sceKernelGetSystemTimeLow();
+    for (u32 i = 0; i < n; i++) { u32 c = W32(W32(list[i], 0), 44), m = W32(c, 24); h = sum(h, &m, 1); for (u32 j = 0; j < m; j++) h = sum(h, (void *)(W32(c, 64 + 4 * j) + 20), 4); }
+    u32 o = G32(0x5b7e38); if (o) { Land l; land_open(&l, o); h = sum(h, l.h, l.n); land_close(&l); }
+    walk_sum = h; walk_n = walk_have = walk_at = walk_bad = 0; walk = gx_memory(WALKS * sizeof *walk); if (!walk) return;
+    walk_name(s, sizeof s); SceUID f = sceIoOpen(s, PSP_O_RDONLY, 0); if (f >= 0) { int k = sceIoRead(f, walk, WALKS * sizeof *walk); sceIoClose(f); if (k > 0) walk_have = k / sizeof *walk; }
+}
+static u32 walk_first;
+u32 n_fill(u32 me) { if (!walk_on) { walk_open(); walk_first = walk_have; } walk_on = 1; return node_call(me, 0, 0x118a40 + D); }
+u32 n_jumps(u32 me) {
+    if (walk_on) {
+        extern void say(const char *, ...); say("walk map %08x: %u cells, %u read, %u of them different, %u ms\n", (unsigned)walk_sum, (unsigned)walk_at, (unsigned)walk_first, (unsigned)walk_bad, (unsigned)(sceKernelGetSystemTimeLow() - walk_t) / 1000);
+        if (walk && walk_n) { char s[160]; snprintf(s, sizeof s, "%s/walk", home); sceIoMkdir(s, 0777); walk_name(s, sizeof s); SceUID f = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); if (f >= 0) { sceIoWrite(f, walk, walk_at * sizeof *walk); sceIoClose(f); } }
+        gx_release(walk); walk = 0; walk_on = 0;
+    }
+    return node_call(me, 0, 0x119a70 + D);
+}
+/* the three calls inside 117650 and 1181d8 are led here; 0 if the code is another one than expected */
+int walk_hook(void) {
+    static const struct { u32 at, to; } c[3] = {{0x118490, 0x1186d0}, {0x11796c, 0x118a40}, {0x117984, 0x119a70}}; const u32 fn[3] = {(u32)n_cell, (u32)n_fill, (u32)n_jumps};
+    for (int i = 0; i < 3; i++) if (G32(c[i].at) != (3u << 26 | ((c[i].to + D) >> 2 & 0x3ffffff))) return 0;
+    for (int i = 0; i < 3; i++) G32(c[i].at) = 3u << 26 | (fn[i] >> 2 & 0x3ffffff); return 1;
+}
+
 /* 1df4f0: a ray (start, step) through objects and landscape; result: how far (805a34, 1001: nothing hit) and where (9874b8).
    The camera (217478, 2188b8) sends 8 rays, 4 times a picture, all but the same ones: one that was free in this picture and has moved less than
    4 units still is, and one shorter than 0.01 hits nothing. Hits are always computed. rays.txt next to the program: all rays. */
