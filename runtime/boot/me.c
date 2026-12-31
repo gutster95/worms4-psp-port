@@ -58,21 +58,21 @@ void me_work(const me_u32 *p, volatile MeShared *s, me_u32 shift, int engine, Me
             for (int n = p[2]; n > 0; n--, e += 3) {
                 const Strip *b = (const Strip *)e[1];
                 for (int c = e[2]; c > 0; c--, b++) {
-                    if (outside(q, b->c, b->e)) { hidden++; continue; } verts += b->n;
+                    if (outside(q, b->c, b->e)) { hidden++; continue; } verts += b->n & 0xffff;
                     if (e[0] != l_state) { l_state = e[0]; BASE_AND(0x0a, l_state) }
                     if (first) {
                         first = 0; if (p[1] != l_light) { l_light = p[1]; BASE_AND(0x0a, l_light) }
                         if (!scaled) { *o++ = 0x48000000 | fbits(8); *o++ = 0x49000000 | fbits(8); } if (!scaled || lu != -8 || lv != -8) { *o++ = 0x4a000000 | fbits(-8); *o++ = 0x4b000000 | fbits(-8); lu = lv = -8; } scaled = 1;
                         *o++ = 0x3a000000; for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) *o++ = 0x3b000000 | fbits(i < 3 ? h[i * 3 + k] * sc[i] : h[9 + k]);
                     }
-                    *o++ = 0x12000000 | b->type; BASE_AND(0x01, (me_u32)b->v) *o++ = 0x04000000 | 4 << 16 | b->n;
+                    *o++ = 0x12000000 | b->type; if (b->index) BASE_AND(0x02, b->index) BASE_AND(0x01, (me_u32)b->v) *o++ = 0x04000000 | b->n;
                 }
             } } break;
         case R_STRIPS: case R_DRAW: case R_BOXDRAW: {
             const Strip *b = 0; int count = 1; me_u32 v = p[1], type = p[2], pn = 0, index = 0; if (kind == R_STRIPS) { b = (const Strip *)p[1]; count = p[2]; } else { pn = p[3]; index = p[4]; }
             if (!planes_ok && kind != R_DRAW) { planes_of(planes, (const float *)head + 8, proj); planes_ok = 1; }
             for (; count > 0; count--, b++) {
-                if (kind == R_STRIPS) { v = (me_u32)b->v; type = b->type; pn = 4 << 16 | b->n; index = 0; if (outside(planes, b->c, b->e)) { hidden++; continue; } verts += b->n; }
+                if (kind == R_STRIPS) { v = (me_u32)b->v; type = b->type; pn = b->n; index = b->index; if (outside(planes, b->c, b->e)) { hidden++; continue; } verts += b->n & 0xffff; }
                 else if (kind == R_BOXDRAW && outside(planes, f + 5, f + 9)) { hidden++; continue; }
                 if (head_new) {
                     head_new = 0; const float *h = (const float *)head;

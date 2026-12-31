@@ -4,7 +4,7 @@
 #define ME_H
 #include <stdint.h>
 typedef uint32_t me_u32;
-typedef struct { float c[4], e[4]; const uint8_t *v; me_u32 n, type, pad; } Strip;       /* middle and half size of the box, vertices */
+typedef struct { float c[4], e[4]; const uint8_t *v; me_u32 n, type, index; } Strip;       /* middle and half size of the box, vertices */
 enum { R_NOP, R_START, R_END, R_PROJ, R_HEAD, R_STRIPS, R_DRAW, R_BOXDRAW, R_FORGET, R_LAST, R_RUN, R_SKIN };
 typedef struct { float x, y, z, w; me_u32 uv, normal; uint16_t a, b; me_u32 pad; } SkinV;           /* a point with two bones: B * w + A * (1 - w) */
 /* first word: kind | length in words << 8

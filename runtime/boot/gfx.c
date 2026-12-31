@@ -199,9 +199,11 @@ static void projection(void) { u32 *p = record(R_PROJ, 17, O_PROJ); if (p) memcp
 
 /* ---------- drawing ---------- */
 int fixed_set; static int cur_prim; static void *pool(u32 n) { n = (n + 15) & ~15u; if (pool_n + n > POOL_BYTES) { if (n_drop < 25) say("dropped %u bytes, pool %u, fixed %d prim %d\n", (unsigned)n, (unsigned)pool_n, fixed_set, cur_prim); n_drop++; return 0; } void *p = pools[frame_no & 1] + pool_n; pool_n += n; return p; }
+static u16 same[2048 * 6]; static int quads_made;
 static void quads(int type, int size, int n, u8 *v, const float *lo, const float *hi) { /* four corners each, in strip order; the indices are always the same */
-    static u16 same[2048 * 6]; static int made; if (n > 65535) n = 65532; u16 *ix = same; int fill = n; if (n <= 8192) { fill = made ? 0 : 8192; made = 1; } else if (!(ix = pool(n / 4 * 12))) return;
+    if (n > 65535) n = 65532; u16 *ix = same; int fill = n; if (n <= 8192) fill = quads_made ? 0 : 8192; else if (!(ix = pool(n / 4 * 12))) return;
     for (int i = 0, k = 0; i + 3 < fill; i += 4) { ix[k++] = i; ix[k++] = i + 1; ix[k++] = i + 2; ix[k++] = i + 2; ix[k++] = i + 1; ix[k++] = i + 3; }
+    if (ix == same && fill) { quads_made = 1; sceKernelDcacheWritebackRange(same, sizeof same); }
     draw(GU_TRIANGLES, type | GU_INDEX_16BIT, n / 4 * 6, ix, v, lo, hi);
 }
 /* Vertices in the GE's format are converted once and kept. More than 99 % of what the game does not mark as fixed never changes
@@ -212,8 +214,8 @@ typedef struct { u32 pc, pt, pr, pn, fmt, first, n, sig, full; u8 *v; int change
 static Kept *kept; static u8 *cache; static u32 n_nokeep, skin_n, cache_n, n_kept, n_hit, n_hidden, n_flush; static int cache_full;
 /* checksum over everything */
 /* The memory for kept vertices: blocks with a header (64 bytes) that names their set. The search goes on where the last one ended. Nothing
-   free: sets not used for 120 pictures give their place away, then those not used for 20 (the GE may still read younger ones, and n_shape
-   reports a use only every 16th picture). One such search a picture is enough. */
+   free: sets not used for 120 pictures give their place away, then those not used for 40 (the GE may still read younger ones, and n_shape
+   reports a use only every 32nd picture). One such search a picture is enough. */
 static Blk *kb, *rover; static u32 n_sweeps, full_at;
 #define SET pad[0]
 #define LOST pad[1]                                            /* picture in which the block was found without a set */
@@ -224,7 +226,7 @@ static void sweep(u32 age) {
 static u8 *place(u32 need, u32 set) {
     need = (need + 63) & ~63u; if (!kb) { kb = rover = (Blk *)cache; kb->size = CACHE_BYTES - 64; kb->used = 0; kb->next = 0; } if (full_at == frame_no) return 0;
     for (int pass = 0; pass < 3; pass++) {
-        if (pass) { sweep(pass == 1 ? 120 : 20); rover = kb; }
+        if (pass) { sweep(pass == 1 ? 120 : 40); rover = kb; }
         Blk *b = rover, *from = b; do {
             if (!b->used) {
                 while (b->next && !b->next->used) { Blk *o = b->next; if (o == from) from = b; b->size += o->size + 64; b->next = o->next; }
@@ -347,33 +349,33 @@ static void draw_log_end(void) {
 #endif
 /* The shapes nearly everything consists of: material 3cddb0 with geometry 3cd0d8, marked as fixed by the game. The way through the game's
    functions ends in the same vertices and the same state every time; it is taken once, its result kept (Geo, Strip) and looked at
-   again every 16th picture, like the kept vertices themselves. */
+   again every 32nd picture. Sets of quads (geometry 3ccf10) are the same thing with a list of indices (noquads.txt: the long way). */
 typedef struct { u32 key[8], lit, count, first, made; float scale[3]; u32 pad; } Geo;
 #define NGEO 1024
 #define NSTRIP 3072
-static Geo *geos; static Strip *strips; static u32 n_strips, n_fastdraw, n_slowgeo; static int rec_n = -1; static Strip rec[16]; static float rec_scale[3];
+static Geo *geos; static Strip *strips; static u32 n_strips, n_fastdraw, n_slowgeo; int quads_off; static int rec_n = -1; static Strip rec[16]; static float rec_scale[3];
 static void geo_clear(void) { if (geos) memset(geos, 0, NGEO * sizeof *geos); n_strips = 0; }
-static void rec_add(const Kept *k, u32 type, float sx, float sy, float sz) {
-    if (rec_n >= 16 || k->changes > 3) { rec_n = 17; return; } Strip *b = rec + rec_n++; b->v = k->v; b->n = k->n; b->type = type; rec_scale[0] = sx; rec_scale[1] = sy; rec_scale[2] = sz;
+static void rec_add(const Kept *k, u32 type, float sx, float sy, float sz, int quad) {
+    if (rec_n >= 16 || k->changes > 3 || (quad && (!quads_made || k->n > 8192))) { rec_n = 17; return; } Strip *b = rec + rec_n++; b->v = k->v; b->n = quad ? GU_TRIANGLES << 16 | k->n / 4 * 6 : GU_TRIANGLE_STRIP << 16 | k->n; b->type = quad ? type | GU_INDEX_16BIT : type; b->index = quad ? (u32)same : 0; rec_scale[0] = sx; rec_scale[1] = sy; rec_scale[2] = sz;
     for (int i = 0; i < 3; i++) { b->c[i] = (k->lo[i] + k->hi[i]) * 0.5f; b->e[i] = k->hi[i] - b->c[i]; } b->c[3] = 1; b->e[3] = 0;
 }
 extern u32 node_call(u32 a, u32 b, u32 fn), node_call3(u32 a, u32 b, u32 c, u32 fn), hot_addr(u32 a);
 #define W32(a, o) (*(u32 *)((a) + (o)))
 #define B8(a, o) (*(u8 *)((a) + (o)))
 u32 n_shape(u32 vis, u32 shape) {                              /* 3cabc0(visitor, shape) */
-    static u32 h_mat, h_geo; if (!h_mat) { h_mat = hot_addr(0x3cddb0); h_geo = hot_addr(0x3cd0d8); }
+    static u32 h_mat, h_geo, h_quad; if (!h_mat) { h_mat = hot_addr(0x3cddb0); h_geo = hot_addr(0x3cd0d8); h_quad = hot_addr(0x3ccf10); }
     const u32 *tbl = *(u32 **)(vis + 24); u32 m = W32(shape, 56), g; G32(0x6f6d00) = 0;
     if ((B8(shape, 11) & 16) || *(u8 *)(0x806ecc + D)) B8(vis, 7) |= 16; else B8(vis, 7) &= ~16;       /* the original also switches it in the GS */
     if (m) {
         u32 h = tbl[*(u16 *)(m + 6)], tl = h == h_mat ? W32(m, 32) : 0, tx = tl && W32(tl, 24) ? W32(tl, 64) : 0;
         if (tl && *(s16 *)(m + 228) == *(u16 *)(W32(m, 28) + 28) && !(tx && W32(tx, 20))) { if (tx) W32(m, 220) = 147; state = (const u32 *)(m + 128); } else node_call(vis, m, h);
     }
-    if (!(g = W32(shape, 52))) return 0; u32 h = tbl[*(u16 *)(g + 6)]; if (h != h_geo || !(B8(g, 11) & 1) || W32(vis - 4, 132) || !geos || !in_frame || !state) { node_call(vis, g, h); return 0; }
+    if (!(g = W32(shape, 52))) return 0; u32 h = tbl[*(u16 *)(g + 6)]; if ((h != h_geo && (h != h_quad || quads_off)) || !(B8(g, 11) & 1) || W32(vis - 4, 132) || !geos || !in_frame || !state) { node_call(vis, g, h); return 0; }
     u32 i = (g >> 4 ^ g >> 12) & (NGEO - 1), lit = (state[6] & 2) | alpha_used(state), *w = (u32 *)g; Geo *k = 0; for (int t = 0; t < 4; t++, i = (i + 1) & (NGEO - 1)) { if (geos[i].key[0] == g && geos[i].lit == lit) { k = geos + i; break; } if (!k && !geos[i].key[0]) k = geos + i; }
     if (!k) k = geos + ((i - 1) & (NGEO - 1));
-    const u32 key[8] = {g, w[16], w[17], w[18], w[19], w[20], w[21], w[23]}; u32 d = k->lit ^ lit; for (int a = 0; a < 8; a++) d |= key[a] ^ k->key[a];
-    if (d || !k->count || (!((frame_no + i) & 15) && k->made != frame_no) || frame_no - k->made > 16) {
-        n_slowgeo++; rec_n = 0; node_call(vis, g, h); int n = rec_n; rec_n = -1; if (n != (int)w[21] || !n || n > 16) { if (!d) k->count = 0; return 0; }
+    const u32 key[8] = {g, w[16], w[17], w[18], w[19], w[20], w[21], h == h_geo ? w[23] : ~0u}; u32 d = k->lit ^ lit; for (int a = 0; a < 8; a++) d |= key[a] ^ k->key[a];
+    if (d || !k->count || (!((frame_no + i) & 31) && k->made != frame_no) || frame_no - k->made > 32) {
+        n_slowgeo++; rec_n = 0; node_call(vis, g, h); int n = rec_n; rec_n = -1; if (n != (h == h_geo ? (int)w[21] : 1) || !n || n > 16) { if (!d) k->count = 0; return 0; }
         u32 first = !d && k->count == n ? k->first : n_strips; if (first == n_strips) { if (n_strips + n > NSTRIP) { geo_clear(); first = 0; } n_strips = first + n; }
         memcpy(k->key, key, 32); k->lit = lit; k->count = n; k->first = first; k->made = frame_no; k->pad = (rec[0].type & GU_NORMAL_8BIT) != 0; memcpy(k->scale, rec_scale, 12);
         if (memcmp(strips + first, rec, n * sizeof *rec)) { memcpy(strips + first, rec, n * sizeof *rec); if (me_on) { sceKernelDcacheWritebackRange(strips + first, n * sizeof *rec); record(R_FORGET, 1, 0); } } return 0;
@@ -424,7 +426,7 @@ u32 n_light(u32 vis, u32 l) {                                  /* 3cd238: a ligh
 }
 /* 3cbeb0(visitor, group): the finished list of the picture: matrices, lights and shapes in the order they are drawn. Shapes that follow each other and
    whose geometry is known go to the Media Engine as one record (R_RUN), three words each; it culls them and writes the commands. The order stays as it
-   was. Every shape still goes the long way each 16th picture (n_shape), which looks for changes. norun.txt: off. */
+   was. Every shape still goes the long way each 32nd picture (n_shape), which looks for changes. norun.txt: off. */
 #define NRUN 256
 static u32 run[NRUN][3], run_n, run_strips, run_lit, n_runs, n_run_shapes, n_run_not; static const Geo *run_geo; int run_off;
 static struct { u32 a, pic, list; const u32 *state; } mats[512];
@@ -439,7 +441,7 @@ static u32 slow_why[8];
 #else
 #define SLOW(i) 0
 #endif
-static int run_add(u32 shape, const u32 *tbl, u32 h_mat, u32 h_geo) {
+static int run_add(u32 shape, const u32 *tbl, u32 h_mat, u32 h_geo, u32 h_quad) {
     u32 a = W32(shape, 56), g = W32(shape, 52); if (!a || !g) return 0;
     u32 h = (a >> 4 ^ a >> 13) & 511; if (mats[h].a != a || mats[h].pic != frame_no + 1) {      /* a material: looked at once a picture */
         if (tbl[*(u16 *)(a + 6)] != h_mat) return 0; u32 tl = W32(a, 32), tx = tl && W32(tl, 24) ? W32(tl, 64) : 0; if (!tl || *(s16 *)(a + 228) != *(u16 *)(W32(a, 28) + 28) || (tx && W32(tx, 20))) return 0;
@@ -447,16 +449,16 @@ static int run_add(u32 shape, const u32 *tbl, u32 h_mat, u32 h_geo) {
     }
     const u32 *st = mats[h].state, *w = (const u32 *)g; u32 i = (g >> 4 ^ g >> 12) & (NGEO - 1), lit = (st[6] & 2) | alpha_used(st); const Geo *k = 0; for (int t = 0; t < 4; t++, i = (i + 1) & (NGEO - 1)) if (geos[i].key[0] == g && geos[i].lit == lit) { k = geos + i; break; }
     if (k && DOME(k->scale[0], k->scale[1], k->scale[2], st)) return SLOW(0);
-    if (tbl[*(u16 *)(g + 6)] != h_geo) return SLOW(1); if (!(B8(g, 11) & 1)) return SLOW(2); if (!k || !k->count) return SLOW(3); if (!((frame_no + i) & 15)) return SLOW(4); if (frame_no - k->made > 16) return SLOW(5);
-    if ((w[16] ^ k->key[1]) | (w[17] ^ k->key[2]) | (w[18] ^ k->key[3]) | (w[19] ^ k->key[4]) | (w[20] ^ k->key[5]) | (w[21] ^ k->key[6]) | (w[23] ^ k->key[7])) return SLOW(6);
+    u32 hg = tbl[*(u16 *)(g + 6)]; if (hg != h_geo && (hg != h_quad || quads_off)) return SLOW(1); if (!(B8(g, 11) & 1)) return SLOW(2); if (!k || !k->count) return SLOW(3); if (!((frame_no + i) & 31)) return SLOW(4); if (frame_no - k->made > 32) return SLOW(5);
+    if ((w[16] ^ k->key[1]) | (w[17] ^ k->key[2]) | (w[18] ^ k->key[3]) | (w[19] ^ k->key[4]) | (w[20] ^ k->key[5]) | (w[21] ^ k->key[6]) | ((hg == h_geo ? w[23] : ~0u) ^ k->key[7])) return SLOW(6);
     if (run_n && (run_n == NRUN || run_lit != k->pad || (run_geo != k && memcmp(run_geo->scale, k->scale, 12)))) run_end(); run_geo = k; run_lit = k->pad;
     u32 *e = run[run_n++]; e[0] = mats[h].list; e[1] = (u32)(strips + k->first); e[2] = k->count; run_strips += k->count; state = st; return 1;
 }
 u32 n_direct(u32 vis, u32 node) {
-    static u32 h_shape, h_mat, h_geo; if (!h_geo) { h_shape = hot_addr(0x3cabc0); h_mat = hot_addr(0x3cddb0); h_geo = hot_addr(0x3cd0d8); }
+    static u32 h_shape, h_mat, h_geo, h_quad; if (!h_geo) { h_shape = hot_addr(0x3cabc0); h_mat = hot_addr(0x3cddb0); h_quad = hot_addr(0x3ccf10); h_geo = hot_addr(0x3cd0d8); }
     u32 s = vis ? vis - 4 : 0, list = W32(node, 20), n = W32(list, 24), r = 0, use = !run_off && geos && in_frame && !W32(s, 132); const u32 *q = (const u32 *)(list + 64), *tbl = *(u32 **)(vis + 24); B8(s, 164) = 1;
     for (u32 i = 0; i < n; i++) {
-        u32 c = q[i], h = tbl[*(u16 *)(c + 6)]; if (h == h_shape && use && run_add(c, tbl, h_mat, h_geo)) continue;
+        u32 c = q[i], h = tbl[*(u16 *)(c + 6)]; if (h == h_shape && use && run_add(c, tbl, h_mat, h_geo, h_quad)) continue;
         n_run_not += h == h_shape; run_end();
 #ifdef DRAWTIME
         u32 t0 = sceKernelGetSystemTimeLow(), d0 = n_draw, sm = B8(c, 7) || 1 ? W32(c, 56) : 0, sg = W32(c, 52), x = h == h_shape && sm ? tbl[*(u16 *)(sm + 6)] : 0, y = h == h_shape && sg ? tbl[*(u16 *)(sg + 6)] : 0;
@@ -487,10 +489,10 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
         u32 set = f->r[16], ob = f->r[17]; static u32 said; if (q.ct != 4 || q.cn != 4) return 0; if (said < 6 && ++said) say("skin prim %u n %u uv %d*%d normals %d*%d\n", (unsigned)prim, (unsigned)n, q.tt, q.tn, q.nt, q.nn);
         const u32 *bl = *(u32 **)(set + (prim == 6 ? 96 : 92)); Skinned *k = skin_set(&q, n, bl); if (!(v = pool(24 * (k ? k->nu : n) + 127))) return 0; v = (u8 *)(((u32)v + 63) & ~63u);      /* whole cache lines */
         if (k) { if (!skin_record(k, v, ob, bl)) skin_packed(k, v, ob, bl); index = k->ix; } else skin(&q, n, v, ob, bl); type = GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D; prim = prim == 6 ? 3 : 2;
-    } else if (kept && (prim == 4 ? fixed_set && n > 12 : fixed_set || n > 12)) {      /* sets of quads only where the game marks them as fixed */
+    } else if (kept && (prim == 4 ? fixed_set && (n > 12 || rec_n >= 0) : fixed_set || n > 12)) {      /* sets of quads only where the game marks them as fixed */
         u32 h = ((u32)q.pc * 0x9e3779b1 ^ (u32)q.pr * 0x85ebca6b ^ n * 0xc2b2ae35) >> 20; Kept *k = 0; int t = 0; u32 h0 = h, hole = NKEPT, old = h;
         for (; t < 8; t++, h = (h + 1) & (NKEPT - 1)) { Kept *e = kept + h; if (e->pc == (u32)q.pc && e->pt == (u32)q.pt && e->pr == (u32)q.pr && e->pn == (u32)q.pn && e->n == n && e->fmt == (fmt ^ q.lit ^ q.small << 2)) { k = e; break; } if (!e->v && hole == NKEPT) hole = h; if (e->used < kept[old].used) old = h; }
-        if (!k) { if (hole == NKEPT && frame_no - kept[old].used > 30) hole = old; if (hole < NKEPT) { h = hole; k = kept + h; t = 0; k->v = 0; k->changes = 0; k->born = 0; } else { h = h0; k = kept + h; t = 8; } }
+        if (!k) { if (hole == NKEPT && frame_no - kept[old].used > 40) hole = old; if (hole < NKEPT) { h = hole; k = kept + h; t = 0; k->v = 0; k->changes = 0; k->born = 0; } else { h = h0; k = kept + h; t = 8; } }
         if (t < 8) k->used = frame_no;
         n_nokeep += t == 8;
         if (fixed_set && t < 8 && k->v && k->changes <= 3 && rec_n < 0 && ((frame_no + h) & 7)) { n_hit++; v = k->v; lo = k->lo; hi = k->hi; goto live; }   /* marked as fixed by the game */
@@ -507,7 +509,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
             if (to) { build(&q, n, to); n_kept++; *k = (Kept){(u32)q.pc, (u32)q.pt, (u32)q.pr, (u32)q.pn, fmt ^ q.lit ^ q.small << 2, first, n, sig, full, to, ch, {0}, {0}, frame_no, frame_no}; for (int a = 0; a < 3; a++) { k->lo[a] = 1e30f; k->hi[a] = -1e30f; }
                 const u8 *pc = q.pc; float sc[3] = {sx / 32768, sy / 32768, sz / 32768}; for (u32 i = 0; i < n; i++, pc += q.cs) for (int a = 0; a < 3; a++) { float z = q.sh ? ((s16 *)pc)[a] * sc[a] : ((float *)pc)[a]; if (z < k->lo[a]) k->lo[a] = z; if (z > k->hi[a]) k->hi[a] = z; } }
         } else n_hit++;
-        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set && prim != 4) rec_add(k, type, sx, sy, sz); lo = k->lo; hi = k->hi; }
+        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set) rec_add(k, type, sx, sy, sz, prim == 4); lo = k->lo; hi = k->hi; }
     }
 #ifdef WHY
     static u32 why_n; if (!v && n_draw > 900 && (frame_no % 50) < 2 && why_n < 700) { why_n++; say("WHY pic %u set %x %x %x %x n %u prim %u fmt %x fixed %d small %d rec %d room %d\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)prim, (unsigned)fmt, fixed_set, q.small, rec_n, full_at == frame_no); }
