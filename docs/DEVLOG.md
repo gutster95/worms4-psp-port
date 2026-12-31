@@ -232,3 +232,18 @@ game's: number of characters, width in its font, largest number, only characters
 of the other utilities (2 = visible), not the ones named in `psputility_osk.h`. Tested in PPSSPP (a worm renamed); on the PSP and leaving with cancel still to be tested.
 
 The sampling profiler must not write to the volatile memory at 0x08400000 without the lock: the PSP froze. It allocates 24 s of samples again.
+
+## Displays that flickered, places without contents, the land's loop
+
+* **Flicker on heavy maps** (radar, wind, timer, names, grass; each thing visible in one of four pictures): the notes of a display's entries were
+  taken only when the free place in the *first* block of the visitor's records had moved. When that block is full the game chains another one behind
+  it, the first one stands still, and "nothing was added" was noted for a display that had added something. Light maps never fill the first block.
+  Entries are counted now (`n_queued`). `entry_new` also looks for room along the chain itself instead of calling the original.
+* **300 empty places**: Multi.StormTheCastle has a list of 300 groups with a place and no children. They cost 605 visits in the view and 217 in the
+  spheres in every picture. A group with an empty list of children is left out exactly (`empty_group`, `noempty.txt` = off): 0.7 ms a picture
+  in PPSSPP (16.4 -> 15.7 ms).
+* **The land** (`n_land`, 1ebd30): about 925 blocks a picture, half of them in view; the test is done in one loop with the matrix fetched once: 0.68 -> 0.59 ms (PPSSPP).
+* Camera: the two steps of a picture are joined into one (`cam2.txt` = every step). Load control: above 30.5 ms of work on average the emitters and the
+  changing displays get a turn every second picture, until the work is below 26 ms (`load.txt` 0 never, 1 always).
+* `make DRAWLOG=1` keeps its log in the 4 MB of volatile memory, taken only in a match (the dialog of the savegames needs it).
+* **Not measured on the PSP yet:** all of this; the PSP has to be restarted first.

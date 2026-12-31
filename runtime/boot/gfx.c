@@ -325,8 +325,10 @@ static void skin_packed(const Skinned *k, u8 *o, u32 ob, const u32 *list) {
     }
 }
 #ifdef DRAWLOG                                                 /* make DRAWLOG=1: visits of nodes and draws -> tree.raw, tools/analysis/draws.py */
-typedef struct { u32 pc, pr, n, prim, fixed, state, node, pad; float m[16]; } DrawLog; static DrawLog dl[2048]; static u32 dl_n, dl_pic; Visit vl[6144]; u32 vl_n, vl_now;
-static void draw_log(u32 pc, u32 pr, u32 n, u32 prim, u32 ra) { if (dl_n >= 2048) return; DrawLog *d = dl + dl_n++; u32 h = 0; for (int i = 0; i < 18; i++) h = (h ^ state[i]) * 0x01000193; *d = (DrawLog){pc, pr, n, prim, fixed_set, h, ra, vl_now}; memcpy(d->m, model, 64); }
+typedef struct { u32 pc, pr, n, prim, fixed, state, node, pad; float m[16]; } DrawLog; static DrawLog *dl; static u32 dl_n, dl_pic; Visit *vl; u32 vl_n, vl_now;
+extern int sceKernelVolatileMemTryLock(int, void **, int *);
+static void draw_log_room(void) { static int tried; int n = 0; void *p = 0; if (tried++ || sceKernelVolatileMemTryLock(0, &p, &n) < 0 || !p) return; vl = p; dl = (DrawLog *)(vl + 6144); }   /* the 4 MB beside the game's memory: there is no room elsewhere; only in a match, the dialog of the savegames needs it too */
+static void draw_log(u32 pc, u32 pr, u32 n, u32 prim, u32 ra) { if (!dl || dl_n >= 2048) return; DrawLog *d = dl + dl_n++; u32 h = 0; for (int i = 0; i < 18; i++) h = (h ^ state[i]) * 0x01000193; *d = (DrawLog){pc, pr, n, prim, fixed_set, h, ra, vl_now}; memcpy(d->m, model, 64); }
 /* tree.raw: two pictures one after the other out of 25, 12 in all: number of visits, visits, number of draws, draws */
 extern u32 orig_addr(u32 a);
 static void shape_kinds(void) {                                /* once: which kinds of materials and geometry do the shapes have? */
@@ -336,6 +338,7 @@ static void shape_kinds(void) {                                /* once: which ki
     for (u32 j = 0; j < nk; j++) say("shape kind: material %06x geometry %06x list/bones %02x: %u\n", (unsigned)k[j].a, (unsigned)k[j].b, (unsigned)k[j].l, (unsigned)k[j].n);
 }
 static void draw_log_end(void) {
+    if (!vl && n_draw > 300) draw_log_room();
     if (dl_n > 300 && dl_pic % 60 == 1) shape_kinds();
     if (dl_n > 300 && dl_pic < 300) { if (dl_pic % 25 < 2) { static SceUID o = -1; if (o < 0) { extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/tree.raw", home); o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); }
         sceIoWrite(o, &vl_n, 4); sceIoWrite(o, vl, vl_n * sizeof *vl); sceIoWrite(o, &dl_n, 4); sceIoWrite(o, dl, dl_n * sizeof *dl); if (dl_pic == 276) { sceIoClose(o); say("tree log written\n"); } } dl_pic++; }

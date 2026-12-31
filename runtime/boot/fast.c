@@ -186,7 +186,7 @@ extern u32 node_call(u32 a, u32 b, u32 fn);
 #define B8(a, o) (*(u8 *)((a) + (o)))
 #define VT(s, o) W32(W32(s, 0), o)
 #ifdef DRAWLOG
-static u32 visit_in(u32 vis, u32 ch, u32 fn) { u32 up = vl_now; if (vl_n < 6144) { vl[vl_n] = (Visit){vis, ch, fn - D, up, 0, sceKernelGetSystemTimeLow(), 0, 0}; vl_now = ++vl_n; } return up; }
+static u32 visit_in(u32 vis, u32 ch, u32 fn) { u32 up = vl_now; if (vl && vl_n < 6144) { vl[vl_n] = (Visit){vis, ch, fn - D, up, 0, sceKernelGetSystemTimeLow(), 0, 0}; vl_now = ++vl_n; } return up; }
 static void visit_out(u32 up, u32 i) { if (i) { vl[i - 1].t1 = sceKernelGetSystemTimeLow(); vl[i - 1].end = vl_n; } vl_now = up; }
 static u32 visit(u32 vis, u32 ch, const u32 *tbl) { u32 fn = tbl[*(u16 *)(ch + 6)], up = visit_in(vis, ch, fn), i = vl_now == up ? 0 : vl_now, r = node_call(vis, ch, fn); visit_out(up, i); return r; }
 #else
@@ -236,6 +236,10 @@ static inline int tiny(u32 s, const float *sp) {
 }
 static u32 visible(u32 s, u32 sphere) { u32 fn = VT(s, 116); return fn == 0x433530 + D ? n_visible(s, (float *)sphere) : node_call(s, sphere, fn); }
 /* the list holds the children's number at +24, the children from +64 */
+/* A group (table 7e2a20) with a place (table 7e5bb8) and an empty list of children: places kept for something that is not there. The map StormTheCastle has 300 of them in
+   one list. Neither the view nor the spheres find anything in them; the place itself is worked out when something moves in. */
+u32 n_empty; int empty_off;
+static inline int empty_group(u32 k) { u32 one; return W32(k, 0) == 0x7e2a20 + D && !W32(W32(k, 44), 24) && (one = W32(k, 48)) && W32(one, 0) == 0x7e5bb8 + D && !empty_off; }
 static u32 children(u32 vis, u32 list) { u32 *q = (u32 *)(list + 64), *e = q + W32(list, 24); for (; q != e; q++) { u32 r = visit(vis, *q, *(u32 **)(vis + 24)); if ((s32)r < 0) return r; } return 0; }
 u32 n_group(u32 vis, u32 node) { return children(vis, W32(node, 20)); }                            /* 42caf8 */
 u32 n_culled(u32 vis, u32 node) {                                                                  /* 434108 */
@@ -263,7 +267,7 @@ u32 n_node(u32 vis, u32 node) {
 extern u32 pic_no; static struct { u32 node, pic, me, posed, part; } figs[256]; extern u32 part_now;
 #define FIG(node) (figs + (((node) >> 4 ^ (node) >> 12) & 255))
 u32 n_switches(u32 vis, u32 node) {                                                                /* 434248: a node that can be hidden or can switch states off */
-    u32 s = vis ? vis - 4 : 0; if (B8(node, 11) & 4) return 0; u32 old = W32(s, 44); if (old && !visible(s, node + 20)) return 0; if (FIG(node)->node == node) if (FIG(node)->node == node) { FIG(node)->pic = pic_no; FIG(node)->part = part_now; }    u32 fl = B8(node, 11), a = B8(s, 67) != 0, b, one = W32(node, 48), r; if (fl & 32) B8(s, 67) = 0; b = B8(s, 68); if (fl & 64) B8(s, 68) = 0;
+    u32 s = vis ? vis - 4 : 0; if (B8(node, 11) & 4) return 0; if (empty_group(node)) { n_empty++; return 0; } u32 old = W32(s, 44); if (old && !visible(s, node + 20)) return 0; if (FIG(node)->node == node) { FIG(node)->pic = pic_no; FIG(node)->part = part_now; }    u32 fl = B8(node, 11), a = B8(s, 67) != 0, b, one = W32(node, 48), r; if (fl & 32) B8(s, 67) = 0; b = B8(s, 68); if (fl & 64) B8(s, 68) = 0;
     if (one) { W32(s, 24) = node; r = visit(vis, one, *(u32 **)(vis + 24)); } else r = children(vis, W32(node, 44));
     B8(s, 68) = b; W32(s, 44) = old; B8(s, 67) = a; return r;
 }
@@ -278,7 +282,7 @@ u32 n_bounds(u32 vis, u32 node) {                                               
     float c[4]; u32 *w = (u32 *)c; const u32 *z = &G32(0x98dfc0); int plain = !B8(s, 85) && !rest_off; if (!plain) z = (u32 *)(B8(s, 85) ? node_call(s, 0, VT(s, 64)) : 0x98dfc0 + D); for (int i = 0; i < 4; i++) w[i] = z[i];
     u32 list = W32(node, 44), *q = (u32 *)(list + 64), *e = q + W32(list, 24); const u32 *tbl = *(u32 **)(s + 28);
     for (; q != e; q++) {
-        u32 ch = *q; Rest *k = rest + ((ch >> 4 ^ ch >> 14) & (NREST - 1)), *k2 = (Rest *)((u32)k ^ sizeof *k); n_spheres++; if (k->node != ch && (k2->node == ch || k2->last < k->last)) k = k2;
+        u32 ch = *q; if (plain && *(float *)(ch + 32) < 0 && W32(ch, 40) == 1 && empty_group(ch)) { n_empty++; continue; } Rest *k = rest + ((ch >> 4 ^ ch >> 14) & (NREST - 1)), *k2 = (Rest *)((u32)k ^ sizeof *k); n_spheres++; if (k->node != ch && (k2->node == ch || k2->last < k->last)) k = k2;
         if (plain && k->node == ch) { u32 age = pic_no - k->last; if (age < 4 && (k->same >= 8 || (k->slow && age < 2))) { n_resting++; n_union(c, c, (float *)k->c); continue; } } else { k->node = ch; k->same = k->slow = 0; }
         u32 before = n_changed, jumped = n_jumped, r = visit(vis, ch, tbl); if ((s32)r < 0) return r; n_union(c, c, (float *)(s + 44));
         if (k->node == ch) {
@@ -528,7 +532,7 @@ u32 n_wait(void) {
 /* The visitor's own sphere (+44) and the box around it (+60): 42e350 returns the sphere, 42e358 sets both */
 extern u32 node_call3(u32 a, u32 b, u32 c, u32 fn), hot_addr(u32 a);
 static u32 h_get, h_put, h_angles, h_queue, h_record;
-void fast_init(void) { static Rest table[NREST] __attribute__((aligned(64))); rest = table; { char t[64] = {0}; SceUID o = sceIoOpen("tinypart.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 63); sceIoClose(o); int a, b, n; for (char *c = t; sscanf(c, "%d %d%n", &a, &b, &n) == 2; c += n) tiny_part[a & 15] = b; } } { char t[8] = {0}; SceUID o = sceIoOpen("tiny.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); tiny_px = 0; for (char *c = t; *c >= '0' && *c <= '9'; c++) tiny_px = tiny_px * 10 + (*c - '0'); } } h_get = hot_addr(0x42e350); h_put = hot_addr(0x42e358); h_angles = hot_addr(0x42beb0); h_queue = hot_addr(0x4339b8); h_record = hot_addr(0x4e8c98); { extern int run_off; SceUID o = sceIoOpen("norun.txt", PSP_O_RDONLY, 0); if (o >= 0) { run_off = 1; sceIoClose(o); } } { extern int lights_all; SceUID o = sceIoOpen("nolights.txt", PSP_O_RDONLY, 0); if (o >= 0) { lights_all = 1; sceIoClose(o); } } { SceUID o = sceIoOpen("norest.txt", PSP_O_RDONLY, 0); if (o >= 0) { rest_off = 1; sceIoClose(o); } } }
+void fast_init(void) { { SceUID e = sceIoOpen("noempty.txt", PSP_O_RDONLY, 0); if (e >= 0) { sceIoClose(e); empty_off = 1; } } static Rest table[NREST] __attribute__((aligned(64))); rest = table; { char t[64] = {0}; SceUID o = sceIoOpen("tinypart.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 63); sceIoClose(o); int a, b, n; for (char *c = t; sscanf(c, "%d %d%n", &a, &b, &n) == 2; c += n) tiny_part[a & 15] = b; } } { char t[8] = {0}; SceUID o = sceIoOpen("tiny.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); tiny_px = 0; for (char *c = t; *c >= '0' && *c <= '9'; c++) tiny_px = tiny_px * 10 + (*c - '0'); } } h_get = hot_addr(0x42e350); h_put = hot_addr(0x42e358); h_angles = hot_addr(0x42beb0); h_queue = hot_addr(0x4339b8); h_record = hot_addr(0x4e8c98); { extern int run_off; SceUID o = sceIoOpen("norun.txt", PSP_O_RDONLY, 0); if (o >= 0) { run_off = 1; sceIoClose(o); } } { extern int lights_all; SceUID o = sceIoOpen("nolights.txt", PSP_O_RDONLY, 0); if (o >= 0) { lights_all = 1; sceIoClose(o); } } { SceUID o = sceIoOpen("norest.txt", PSP_O_RDONLY, 0); if (o >= 0) { rest_off = 1; sceIoClose(o); } } }
 static inline const u32 *sphere_get(u32 s) { u32 fn = VT(s, 64); return fn == h_get ? (const u32 *)(s + 44) : (const u32 *)node_call(s, 0, fn); }
 static inline void copy4(u32 *a, const u32 *b) { u32 x = b[0], y = b[1], z = b[2], w = b[3]; a[0] = x; a[1] = y; a[2] = z; a[3] = w; }
 static void sphere_put(u32 s, u32 from) {
@@ -587,6 +591,30 @@ static void enqueue(u32 s, u32 id, u32 node) {
     u32 e = W32(l, 4); *(u32 *)e = r; W32(l, 4) = e + 4;
 }
 u32 n_enqueue(u32 vis, u32 node) { u32 s = vis ? vis - 4 : 0; enqueue(s, B8(s, 308), node); return 0; }       /* 436f58: a shape that is always opaque and in view */
+/* 1ebd30: the land. All its blocks have the same matrix, so that is fetched once (as the place and scale of a unit sphere and three axes) and the test
+   of n_visible is done here without a call for each block. A block has its material at +64, bit 4 of +11 says that the near side of the view cuts it. */
+u32 n_blocks, n_blocks_in;
+u32 n_land(u32 vis, u32 node) {
+    u32 s = vis - 4, list = W32(node, 44), *q = (u32 *)(list + 64), *e = q + W32(list, 24), old = W32(s, 44), mat = W32(s, 236), id = node_call(s, 0, VT(s, 104)); if (q == e) return 0;
+    const float *m = *(float **)(s + 56), *p = (const float *)s; float o[4]; static const float unit[4] = {0, 0, 0, 1}; n_sphere(o, (float *)m, unit); const float k = o[3];
+    const float m0 = m[0], m1 = m[1], m2 = m[2], m4 = m[4], m5 = m[5], m6 = m[6], m8 = m[8], m9 = m[9], m10 = m[10], m12 = m[12], m13 = m[13], m14 = m[14];
+    int same = VT(s, 116) == 0x433530 + D && B8(s, 64); const float p18 = p[18], p20 = p[20], p27 = p[27], p28 = p[28], p37 = p[37], p41 = p[41], wide = p18 * p18 * 57600.0f, px = tiny_px * p20;
+    n_blocks += e - q;
+    for (; q != e; q++) {
+        u32 b = *q, cut; if (q + 2 < e) __builtin_allegrex_cache(0x1e, q[2] & ~63); const float *c = (const float *)(b + 20);
+        if (!same) { W32(s, 44) = old; if (!visible(s, b + 20)) continue; cut = B8(s, 66); }
+        else if (c[3] < 0) cut = 0;
+        else {
+            float r = c[3] * k, z = c[0] * m2 + c[1] * m6 + c[2] * m10 + m14, d; cut = 0;
+#define CUT(x, y) d = (x); if (fabsf(d) < r) { y; } else if (d < 0) continue;
+            CUT(p37 - z, cut = 1) CUT(z + p41,) float x = (c[0] * m0 + c[1] * m4 + c[2] * m8 + m12) * p18, a = p20 * z; CUT(a - x,) CUT(a + x,)
+            float y = (c[0] * m1 + c[1] * m5 + c[2] * m9 + m13) * p27; a = p28 * z; CUT(a - y,) CUT(a + y,)
+            float w = px * z; if (r > 0 && fabsf(z) > r && r * r * wide < w * w) { tiny_n++; continue; }
+        }
+        u8 *f = &B8(b, 11), g = cut ? *f | 0x10 : *f & 0xef; if (*f != g) *f = g; W32(s, 44) = old; W32(s, 236) = W32(b, 64); enqueue(s, id, b); n_blocks_in++;
+    }
+    W32(s, 44) = old; W32(s, 236) = mat; return 0;
+}
 extern int particles_unseen(u32 set);
 u32 n_collect(u32 vis, u32 node) {                                                                 /* 434750: a shape in view goes to the list of things to draw */
     u32 s = vis - 4, old = W32(s, 44), one = W32(node, 52); if (one && particles_unseen(one)) return 0; if (tiny(s, (float *)(node + 20))) return 0;
@@ -620,7 +648,7 @@ static void part_note(u32 s, Part *p) {
     if (!same) { p->other++; p->still = 0; } else if (memcmp(m, p->m, nm * 64)) { p->moved++; p->still = 0; }
     memcpy(p->it, it, n * sizeof *it); memcpy(p->m, m, nm * 64); memcpy(p->mask, mask, nm * 4); p->n = n; p->nm = nm; p->np = np; p->ok = 1;
 }
-void parts_report(void) {
+void parts_report(void) { say("empty groups: %u left out; land: %u blocks, %u in view\n", (unsigned)n_empty, (unsigned)n_blocks, (unsigned)n_blocks_in);
     extern void say(const char *, ...); if (!parts) return; say("parts: %u rested, %u visited for the projection, %u changed meanwhile (shapes, matrices, us; of 100 visits: moved, other shapes):", (unsigned)n_part_rests, (unsigned)n_part_first, (unsigned)n_part_lost); n_part_first = n_part_rests = n_part_lost = 0;
     for (int i = 0, k = 0; i < NPART; i++) { Part *p = parts + i; if (p->visits && (p->n || !p->ok || p->other)) { say("%s %d:%u visits,%u,%u,%u;%u,%u%s", k++ % 3 ? "" : "\n  PART", i + FIRST_PART, (unsigned)p->visits, (unsigned)p->n, (unsigned)p->nm, (unsigned)(p->us / p->visits), (unsigned)(p->moved * 100 / p->visits), (unsigned)(p->other * 100 / p->visits), p->ok ? "" : "!");
         if (p->other) { say(" ("); for (int j = 0; j < 8; j++) say("%s%u", j ? " " : "", (unsigned)p->why[j]); say(")"); } } p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } say("\n");
