@@ -28,3 +28,6 @@ EBOOT.PBP
 PARAM.SFO
 __pycache__/
 *.pyc
+
+/input/
+/converter/pictures/

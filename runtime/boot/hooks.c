@@ -22,10 +22,10 @@ static u32 h_bind(Frame *f, Ctx *c) {                         /* sceSifBindRpc(c
     cl[9] = f->r[5] | 1; say("RPC bind %08x from ra %06x\n", (unsigned)f->r[5], (unsigned)(f->r[31] - D)); return 0;
 }
 /* CD/DVD: the sectors come from files of the user's disc */
-static const struct { const char *name; u32 lbn, size; } disc[] = { {"DATA.ZIP", 678355, 114437033}, {"DEFAULT.CFG", 734233, 17}, {"LOCAL.CFG", 734234, 67}, {"SYSTEM.CNF", 737839, 56} };
+static struct { const char *name; u32 lbn, size; } disc[] = { {"DATA.ZIP", 678355, 114437033}, {"DEFAULT.CFG", 734233, 17}, {"LOCAL.CFG", 734234, 67}, {"SYSTEM.CNF", 737839, 56} };
 #define ND (int)(sizeof disc / sizeof *disc)
 static int read_sectors(u32 lbn, u32 n, char *to) {
-    static SceUID iso; if (!iso) iso = sceIoOpen("disc/disc.iso", PSP_O_RDONLY, 0);        /* development: the whole image; later the repacked data */
+    static SceUID iso; if (!iso) iso = sceIoOpen("disc/disc.iso", PSP_O_RDONLY, 0);        /* the small image of the converter, or the whole disc */
     if (iso > 0) { sceIoLseek32(iso, lbn * 2048, PSP_SEEK_SET); return sceIoRead(iso, to, n * 2048); }
     for (int i = 0; i < ND; i++) { u32 cnt = (disc[i].size + 2047) / 2048; if (lbn < disc[i].lbn || lbn >= disc[i].lbn + cnt) continue;
         static SceUID fd[ND]; char p[64]; if (!fd[i]) { snprintf(p, sizeof p, "disc/%s", disc[i].name); fd[i] = sceIoOpen(p, PSP_O_RDONLY, 0); } if (fd[i] < 0) return -1;
@@ -52,6 +52,9 @@ static int iso_find(const char *path, u32 *lbn, u32 *size) {
             for (int o = 0; o < 2048 && sec[o]; o += (u8)sec[o]) { int m = (u8)sec[o + 32]; char *nm = sec + o + 33; if (m < k || strncasecmp(nm, path, k) || (m > k && nm[k] != ';')) continue; memcpy(&l, sec + o + 2, 4); memcpy(&n, sec + o + 10, 4); hit = 1; break; } }
         if (!hit) return 0;
         if (last) { *lbn = l; *size = n; return 1; } path += k; }
+}
+static void disc_places(void) {                               /* where the files lie in this image; the table holds the places on the original disc */
+    for (int i = 0; i < ND; i++) { u32 l, n; if (iso_find(disc[i].name, &l, &n)) disc[i].lbn = l, disc[i].size = n; say("disc: %s at %u, %u bytes\n", disc[i].name, (unsigned)disc[i].lbn, (unsigned)disc[i].size); }
 }
 static int d_close(int h);
 static int d_open(const char *name) {
@@ -81,6 +84,7 @@ static void cd_service(u32 id, u32 fn, u32 *send, u32 ss, u32 *recv, u32 rs) {
     static int n; u32 ans = 1;
     if (id == 0x8000059a) ans = 2;                              /* disc ready: complete */
     else if (id == 0x80000597) {                                /* search file: file record, path, destination */
+        static int known; if (!known) { known = 1; disc_places(); }
         char *q = 0; for (u32 i = 0; i + 4 < ss; i++) if (((char *)send)[i] == '\\') { q = (char *)send + i + 1; break; }
         u32 to = send[ss / 4 - 1]; ans = 0; if (n++ < 20) say("  search %.80s, destination %08x, size %x\n", q ? q : "?", (unsigned)to, (unsigned)ss);
         for (int i = 0; q && i < ND; i++) { int l = strlen(disc[i].name); if (strncasecmp(q, disc[i].name, l) || (q[l] && q[l] != ';')) continue;

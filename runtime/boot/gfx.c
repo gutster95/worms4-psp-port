@@ -633,7 +633,7 @@ u32 gx_sprites(Frame *f, Ctx *c) {
 }
 
 /* ---------- pictures ---------- */
-static void shot(int n) { extern char home[]; char s[160]; static int on = -1; if (on < 0) { SceUID q = sceIoOpen("noshots.txt", PSP_O_RDONLY, 0); on = q < 0; if (q >= 0) sceIoClose(q); } if (!on) return;   /* noshots.txt: not over USB, large writes beside others put usbhostfs out of step */
+static void shot(int n) { extern int testing; if (!testing) return; extern char home[]; char s[160]; static int on = -1; if (on < 0) { SceUID q = sceIoOpen("noshots.txt", PSP_O_RDONLY, 0); on = q < 0; if (q >= 0) sceIoClose(q); } if (!on) return;   /* noshots.txt: not over USB, large writes beside others put usbhostfs out of step */
     snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, (void *)(0x44000000 + (frame_no - 1) % NFB * FB_SIZE), 512 * H * 2); sceIoClose(o); }
 extern u32 *emu_prof; static u32 prof_from; static SceUID prof_block;
 #define PROF_BYTES 0x490000

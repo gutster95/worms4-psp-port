@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Worms 4 for the PSP</title>
+<style>
+:root{--ink:#2b1a0c;--paper:#f6d79a;--paper2:#eec27a;--red:#b3261e;--orange:#ef7a1a;--grass:#4fa52a;--grass2:#2f7a18;--sea:#1d5a78}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;color:var(--ink);font:16px/1.5 "Trebuchet MS",Verdana,sans-serif;background:linear-gradient(#4f8fd0,#a9d4ee 60%,#dff1f7);padding:0 16px 150px;position:relative}
+body:after{content:"";position:fixed;left:0;right:0;bottom:0;height:90px;z-index:-1;background:radial-gradient(60% 90px at 20% 100%,var(--grass) 98%,transparent),radial-gradient(70% 70px at 75% 100%,var(--grass2) 98%,transparent)}
+main{max-width:700px;margin:0 auto}
+h1{font:900 clamp(34px,8vw,58px)/1 Impact,"Arial Black",sans-serif;color:var(--orange);margin:36px 0 6px;-webkit-text-stroke:2px var(--ink);text-shadow:0 5px 0 var(--ink);transform:rotate(-2deg);letter-spacing:.02em}
+.sub{margin:14px 0 22px;font-weight:bold}
+section{background:linear-gradient(var(--paper),var(--paper2));border:3px solid var(--ink);border-radius:14px 9px 16px 8px;box-shadow:0 6px 0 rgba(43,26,12,.45);padding:18px 20px;margin-bottom:20px}
+h2{margin:0 0 8px;font-size:20px;color:var(--red)}
+label.f{display:block;font-weight:bold;margin-bottom:4px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+input[type=text]{flex:1 1 260px;min-width:0;font:inherit;padding:9px 11px;border:2px solid var(--ink);border-radius:8px;background:#fffaf0;color:var(--ink)}
+button{font:bold 16px "Trebuchet MS",Verdana,sans-serif;padding:9px 16px;border:2px solid var(--ink);border-radius:9px;background:#fffaf0;color:var(--ink);cursor:pointer}
+button:hover:not(:disabled){background:#ffe9bd}button:disabled{opacity:.55;cursor:default}
+button.go{width:100%;font-size:21px;padding:13px;background:var(--grass);color:#fff;text-shadow:0 2px 0 var(--ink);box-shadow:0 4px 0 var(--ink)}
+button.go:hover:not(:disabled){background:#5cba33}button.go:active:not(:disabled){transform:translateY(3px);box-shadow:0 1px 0 var(--ink)}
+:focus-visible{outline:3px solid var(--sea);outline-offset:2px}
+.note{min-height:24px;margin:8px 0 0}.ok{color:#1f5e0f;font-weight:bold}.bad{color:var(--red);font-weight:bold}
+.opt{display:block;margin-top:10px}
+ol{list-style:none;margin:0 0 12px;padding:0}li{padding:3px 0 3px 30px;position:relative;color:#76593a}
+li:before{content:"";position:absolute;left:4px;top:9px;width:13px;height:13px;border:2px solid currentColor;border-radius:50%}
+li.now{color:var(--ink);font-weight:bold}li.now:before{background:var(--orange);animation:b .7s infinite alternate}li.done{color:#1f5e0f}li.done:before{background:var(--grass)}li.fail{color:var(--red);font-weight:bold}li.fail:before{background:var(--red)}
+@keyframes b{to{transform:scale(.6)}}@media(prefers-reduced-motion:reduce){li.now:before{animation:none}}
+pre{background:#22303a;color:#dfeef5;border-radius:8px;padding:10px 12px;margin:10px 0 0;max-height:230px;overflow:auto;font:13px/1.45 Consolas,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+summary{cursor:pointer;font-weight:bold}[hidden]{display:none!important}
+</style></head><body><main>
+<h1>Worms 4 for the PSP</h1><p class="sub">Makes the PSP folder from your own PS2 disc. Everything stays on this computer.</p>
+<section><h2>Your disc</h2><label class="f" for="iso">Image of the PAL version (.iso or .bin)</label>
+<div class="row"><input type="text" id="iso" spellcheck="false" autocomplete="off"><button id="pickdisc">Choose...</button></div><p class="note" id="isonote" role="status"></p></section>
+<section><h2>Your PSP</h2><label class="f" for="stick">Memory stick, if it should be copied there (USB connection on)</label>
+<div class="row"><input type="text" id="stick" spellcheck="false" autocomplete="off" placeholder="empty: only make the folder"><button id="find">Find PSP</button><button id="pickstick">Choose...</button></div><p class="note" id="sticknote" role="status"></p>
+<label class="opt"><input type="checkbox" id="pictures" checked> Fetch the menu pictures from the LaunchBox Games Database (your own in converter/pictures come first)</label>
+<label class="opt"><input type="checkbox" id="stored" checked> Unpack the game data for shorter loading (0.5 GB instead of 0.3 GB)</label></section>
+<button class="go" id="go" disabled>Convert</button>
+<section id="prog" hidden style="margin-top:24px"><h2 id="head" role="status">Working</h2><ol id="steps"></ol><p class="note" id="result"></p><details id="det"><summary>Log</summary><pre id="log"></pre></details></section>
+</main><script>
+const $=i=>document.getElementById(i),call=(w,q={})=>fetch('/api/'+w,{method:'POST',headers:{'Content-Type':'application/json','X-Converter':'1'},body:JSON.stringify(q)}).then(r=>r.json());
+const note=(e,t,k)=>{e.textContent=t;e.className='note '+(k||'')};let steps=[],good=false,busy=false,turn=0;
+const ready=()=>{$('go').disabled=!good||busy};
+async function check(){const my=++turn;good=false;ready();if(!$('iso').value.trim())return note($('isonote'),'');note($('isonote'),'Checking...');const r=await call('check',{iso:$('iso').value});if(my!==turn)return;good=!r.problem;note($('isonote'),r.problem||r.text,good?'ok':'bad');ready()}
+let wait;$('iso').oninput=()=>{clearTimeout(wait);good=false;ready();wait=setTimeout(check,400)};
+$('pickdisc').onclick=async()=>{const r=await call('pick',{kind:'disc'});if(r.problem)return note($('isonote'),r.problem,'bad');if(r.path){$('iso').value=r.path;check()}};
+$('pickstick').onclick=async()=>{const r=await call('pick',{kind:'stick'});if(r.problem)return note($('sticknote'),r.problem,'bad');if(r.path)$('stick').value=r.path};
+$('find').onclick=async()=>{const r=await call('sticks');if(r.sticks.length){$('stick').value=r.sticks[0];note($('sticknote'),'Found: '+r.sticks.join(', '),'ok')}else note($('sticknote'),'No drive with a PSP folder. Is the USB connection on the PSP switched on?','bad')};
+$('go').onclick=async()=>{busy=true;ready();const r=await call('convert',{iso:$('iso').value,stick:$('stick').value,pictures:$('pictures').checked,stored:$('stored').checked});if(r.problem){busy=false;ready();return note($('sticknote'),r.problem,'bad')}note($('sticknote'),'');watch()};
+async function watch(){let s;try{s=await call('state')}catch(e){$('head').textContent='The converter was closed';busy=false;return ready()}
+ busy=s.running;ready();if(s.step<0)return;$('prog').hidden=false;const shown=steps.filter((_,i)=>i<6||s.install);
+ $('steps').replaceChildren(...shown.map((t,i)=>{const l=document.createElement('li');l.textContent=t+(i===6&&i===s.step&&s.running?' '+Math.round(s.part*100)+' %':'');l.className=s.done||i<s.step?'done':i===s.step?(s.error?'fail':'now'):'';return l}));
+ const p=$('log'),end=p.scrollTop+p.clientHeight>p.scrollHeight-20;p.textContent=s.lines.join('\n');if(end)p.scrollTop=p.scrollHeight;
+ if(s.running){$('head').textContent='Working';note($('result'),'');return setTimeout(watch,500)}
+ if(s.error){$('head').textContent='That did not work';note($('result'),s.error,'bad');$('det').open=true}
+ else{$('head').textContent='Finished in '+s.seconds+' s';note($('result'),s.install?'The game is on the memory stick: Game > Memory Stick on the PSP.':'Copy the folder PSP to the memory stick: '+s.folder,'ok')}}
+(async()=>{const s=await call('start');steps=s.steps;$('iso').value=s.iso;if(s.stick&&s.sticks.length)$('stick').value=s.stick;check();watch()})();
+</script></body></html>

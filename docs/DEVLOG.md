@@ -317,3 +317,14 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
   Loading 6.90 -> 6.38 s, explosion 44.2 -> 42.3 ms.
 * All together: plateau 35 -> 27 to 28 ms (28 -> 30 pictures a second), three worst seconds of the explosion 44 -> 35 ms (23 -> 28 to 29), time of the graphics chip 17 -> 10.5 ms. ReSubmission: 30 all the time, worst second 31.4 ms.
   Nothing is left out for it. Seen on pictures from the PSP itself (`scrshot` of PSPLink; writing pictures from the game over USB stops the connection).
+
+## Converter
+
+* `converter/convert.py` (all steps, also from the command line) and `converter/server.py` with `converter/web/index.html` (page in the browser, only reachable from this computer).
+  36 s from the image to the folder; `image.bin`, `stubs.bin`, `hot.bin` are the same bytes as from `full.sh`.
+* The data is a small ISO of 98 files: no videos (1.2 GB, not played), no PS2 drivers; each file starts at a multiple of 32 KB. All files and all 2576 entries of DATA.ZIP compared with the disc: equal.
+  The places of the files are now looked up in the image (`disc_places`) instead of being fixed.
+* DATA.ZIP without compression: the game hangs on stored entries (its reader always calls inflate), so they are deflate streams of plain blocks.
+  Loading of StormTheCastle 6.39 -> 6.17 s, start 8.65 -> 8.31 s, one run each and over USB; not yet measured from the memory stick.
+* Without `seconds.txt` the program is no test run any more: no watchdog, no log, no pictures. Before, it ended after 5 s.
+* Order of the hot code searched again: 21,000 -> 14,200 misses of the instruction cache per picture in the model.

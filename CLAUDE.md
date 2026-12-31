@@ -33,10 +33,11 @@ for the PSP by a converter on the PC, 16:9.
   feeds garbage pointers.
 * `bash tools/run/layout_all.sh 60`: trace, search for the best order of the hot code, translate again (after larger changes)
 * `bash tools/run/ab.sh image`: pictures of the translation in `build/before` against the one in `build/stage1`
+* `python converter/convert.py <iso> [--install <stick>]` or `convert.bat` (page): the user's PSP folder `output/PSP/GAME/W4MPSP`; loader built by `tools/run/build_release.sh`
 * Inside WSL (`GT2PSPDev`, toolchain `/opt/pspdev`): `tools/run/ranges.sh <hex start>:<hex length>` prints original code
 
 `seed.txt` picks the match: 1234 a light one, 777 a heavy one; judge by both, with `python -I tools/analysis/work.py <log>` (work per picture without waiting).
-`map.txt` names another map for it (`Multi.StormTheCastle` is the heaviest known); `tools/run/maps.sh <name> <seconds> <map> ...` measures several on the PSP (`build/host/w4map.prx`). `seconds.txt` (run time of the watchdog) and `keys.txt` (scripted buttons: picture, button mask, length) lie next to the
+`map.txt` names another map for it (`Multi.StormTheCastle` is the heaviest known); `tools/run/maps.sh <name> <seconds> <map> ...` measures several on the PSP (`build/host/w4map.prx`). `seconds.txt` (run time of the watchdog; without it the game is played: no end, no log unless `log.txt` lies there) and `keys.txt` (scripted buttons: picture, button mask, length) lie next to the
 program: `build/host` for the PSP, `emu/ppsspp/memstick/PSP/GAME/W4_boot` for PPSSPP. `nofps.txt` hides the FPS counter,
 `tiny.txt` sets the size in pixels below which nothing is drawn (0 = original), `EXTRA=-DWHY WSLENV=EXTRA` before a build logs why
 vertices are converted. Before/after switches (empty files): `nome.txt` no Media Engine, `noskin.txt` skinning on the main CPU, `mecheck.txt` main CPU checks it, `norun.txt`, `nolights.txt`, `norest.txt`, `novsync.txt`, `noquads.txt`, `noempty.txt`, `cam2.txt`, `ahead.txt` (0: no stock of pictures), `load.txt` (0/1); `brake.txt` (120: PPSSPP about as slow as the PSP; look at the log's "shown" lines); `snddump.txt` records the sound. `slow.txt` leaves out the functions rewritten in C (empty: all, else the addresses; `ab.sh` uses it to compare pictures).

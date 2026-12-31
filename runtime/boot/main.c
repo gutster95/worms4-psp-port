@@ -11,8 +11,8 @@ PSP_MODULE_INFO("W4Boot", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_MAIN_THREAD_STACK_SIZE_KB(512);
 PSP_HEAP_SIZE_KB(256);
-static SceUID out; static Ctx ctx __attribute__((aligned(16)));
-void say(const char *f, ...) { char s[400]; va_list v; va_start(v, f); int n = vsnprintf(s, sizeof s, f, v); va_end(v); if (n > 399) n = 399; sceIoWrite(out, s, n); }
+static SceUID out = -1; int testing; static Ctx ctx __attribute__((aligned(16)));
+void say(const char *f, ...) { if (out < 0) return; char s[400]; va_list v; va_start(v, f); int n = vsnprintf(s, sizeof s, f, v); va_end(v); if (n > 399) n = 399; sceIoWrite(out, s, n); }
 void finish(void) { static volatile int once; if (once++) sceKernelSleepThread(); me_stop(); say("done\n"); sceIoClose(out); sceKernelExitGame(); sceKernelSleepThread(); }
 void *emu_ptr(u32 a) { return (void *)a; }
 static u32 count(void) { return sceKernelGetSystemTimeWide() * 294912 / 1000; }
@@ -70,7 +70,10 @@ int main(void) {
     getcwd(home, sizeof home);
     SceUID m = sceKernelAllocPartitionMemory(2, "w4", PSP_SMEM_Addr, HOT + HOT_SIZE - BASE, (void *)BASE);   /* first of all: the heap goes behind it */
     if (m >= 0) trace_memory();
-    out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); wd_report = report; wd_asked = stop_asked; { SceUID w = sceIoOpen("seconds.txt", PSP_O_RDONLY, 0); char t[8] = {0}; int k = 5; if (w >= 0) { sceIoRead(w, t, 7); sceIoClose(w); sscanf(t, "%d", &k); } watchdog(k, out); } clock_up();
+    /* seconds.txt makes it a test run, which ends by itself; without it the game is played: no end, no pictures, and the log only when there is a log.txt */
+    char t[8] = {0}; int k = 5; SceUID w = sceIoOpen("seconds.txt", PSP_O_RDONLY, 0), l = sceIoOpen("log.txt", PSP_O_RDONLY, 0); if (w >= 0) { testing = 1; sceIoRead(w, t, 7); sceIoClose(w); sscanf(t, "%d", &k); } if (l >= 0) sceIoClose(l);
+    if (testing || l >= 0) out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (testing) { wd_report = report; wd_asked = stop_asked; watchdog(k, out); } clock_up();
     { SceUID t = sceKernelCreateThread("exit", exit_thread, 0x11, 0x2000, THREAD_ATTR_USER, 0); if (t >= 0) sceKernelStartThread(t, 0, 0); }
     say("free %u\n", (unsigned)sceKernelMaxFreeMemSize());
     if (m < 0) { say("no memory %08x\n", m); finish(); }

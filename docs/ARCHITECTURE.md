@@ -83,3 +83,9 @@ records of the current one point into it.
 `tests/diff.c` interprets the original function and its translation side by side on the PC and compares all registers at
 every common instruction plus the memory. `runtime/samp` is a small kernel module that notes the program counter about
 1000 times a second on the real PSP.
+
+## The user's folder (converter)
+
+`PSP/GAME/W4MPSP`: `EBOOT.PBP` (our loader, title, menu pictures), `image.bin`, `stubs.bin`, `hot.bin` (the translated program), `disc/disc.iso` (the data the PSP needs),
+`walk/` (answers the game keeps for later matches). The converter identifies the disc by the SHA-256 of its program. Work files lie in `build/converter`, each step is
+skipped when nothing it depends on has changed. Test switches are files next to the program; the folder has none of them.
