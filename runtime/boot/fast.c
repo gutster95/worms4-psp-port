@@ -963,9 +963,62 @@ u32 n_tris(u32 s, u32 points, u32 z, const s32 *t, u32 x, u32 y) {
 /* 1a18e8: the points of one piece of the land's surface. The cells are the original's (1a12a8, one call for each slice), as are the triangles (267ff8); here is what lies between:
    every point is moved by the land's shape and turned into the piece's own space, the height rounded to eighths. Then the row of the strips' places. */
 extern u32 node_call8(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h, u32 fn);
+/* Points of one cell of the land (19a738, 1a0550) and a column of cells (1a0d08). The original is 24 KB of code, the same block 36 times: for each of two materials
+   up to 18 points, a grid of 3 x 3 at the bottom of the cell and one at its top. Corner k: bit 0 = x, bit 1 = z. `codes`: eight cells around each corner, one bit each,
+   0-3 for the bottom, 4-7 for the top. */
+#define CODES ((u32 *)(0x806060 + D))                          /* corners in the order 0 2 1 3, from +16 the ones of the cell below */
+#define MASK_A 0x80a0b8
+#define MASK_B 0x80a0bc
+static const struct { u8 i, j, kind, jit; u16 y, side; } grid[9] = {   /* kind 0 corner, 1 along x, 2 along z, 3 middle; side: how far along z or x a middle lies */
+    {0, 0, 0, 0, 2688, 0}, {0, 1, 1, 8, 2704, 0xa094}, {1, 1, 0, 1, 2692, 0}, {0, 2, 2, 11, 2708, 0xa08c}, {0, 0, 3, 0, 2720, 0}, {1, 3, 2, 12, 2712, 0xa090}, {2, 2, 0, 2, 2696, 0}, {2, 3, 1, 10, 2716, 0xa098}, {3, 3, 0, 3, 2700, 0} };
+static inline void cell_point(u32 s, u32 mat, u32 low, u32 g, float x, float y, float z, const float *n, u32 weight) {
+    u32 k = H16(s, 2634), cell = W32(s, 700); float *o = (float *)W32(s, 808) + 3 * k, *uv = (float *)W32(s, 816) + 2 * k, *nn = (float *)W32(s, 812) + 3 * k; const float *M = (const float *)(s + 536 + 24 * mat), *T = (const float *)(s + 600 + 8 * mat);
+    u32 at = (low ? 0 : 1) + 9 * (g % 3) + 162 * (g / 3), *no = (u32 *)W32(s, 832) + k; *no = (*no & ~0xfffu) | ((cell + at) & 0xfff);
+    o[0] = x; o[1] = y; o[2] = z; uv[0] = x * M[0] + y * M[1] + z * M[2] + T[0]; uv[1] = x * M[3] + y * M[4] + z * M[5] + T[1];
+    ((u32 *)W32(s, 820))[k] = weight; nn[0] = n[0]; nn[1] = n[1]; nn[2] = n[2]; H16(s, 2634) = k + 1; ((u16 *)(W32(s, 2644) + 4 * (cell + at)))[mat] = k;
+}
+u32 n_cell_points(u32 s, const float *p, u32 odd) {
+    const u8 *full = (const u8 *)(0x80a004 + D); const float *hc = &GF(0x730c88), *he = &GF(0x730ce8), *hm = &GF(0x730da8); u32 mask[2] = { G32(MASK_A), G32(MASK_B) }, m = mask[0] | mask[1];
+    for (u32 b = 0; m >> b; b++) {
+        if (!(m >> b & 1)) continue; u32 low = b >= 9, g = low ? b - 9 : b, i = grid[g].i, j = grid[g].j, kind = grid[g].kind; const u8 *f = full + (low ? 4 : 0); u16 *seen = (u16 *)(W32(s, 2644) + 4 * (W32(s, 700) + (low ? 0 : 1) + 9 * (g % 3) + 162 * (g / 3)));
+        u32 want = (mask[0] >> b & 1 && seen[0] == 0xffff) | (mask[1] >> b & 1 && seen[1] == 0xffff) << 1; if (!want) continue;
+        float t = kind == 0 ? hc[f[i]] : kind == 3 ? hm[(f[0] + f[1] + f[2] + f[3]) >> 1] : he[f[i] + f[j]], y = *(const float *)(s + grid[g].y), side = kind == 1 || kind == 2 ? GF(0x800000 + grid[g].side + (low ? 16 : 0)) : 0; y = low ? (y + 1.0f) - t : t + y;
+        float x = p[0] + (kind == 0 ? (float)(i & 1) : kind == 2 ? side : 0.5f), z = p[2] + (kind == 0 ? (float)(i >> 1) : kind == 1 ? side : 0.5f); y = p[1] + y;
+        if (kind != 3) { const float *a = (const float *)(s + 2736 + 12 * ((odd + grid[g].jit + (low ? 4 : 0)) & 15)); x += a[0]; y += a[1]; z += a[2]; }
+        for (u32 mat = 0; mat < 2; mat++) {
+            if (!(want >> mat & 1)) continue; const u32 *w = &G32(0x80a00c) + 8 * mat + (low ? 4 : 0); const float *n = &GF(0x809f08) + 16 * mat + (low ? 32 : 0); float q[3]; u32 weight;
+            if (kind == 0) { n += 4 * i; weight = w[i] * 2; } else if (kind == 3) { n = &GF(0x809ee8) + (low ? 4 : 0); weight = mat ? 0 : G32(low ? 0x80a0c8 : 0x80a0c0); } else { const float *a = n + 4 * i, *c = n + 4 * j; q[0] = a[0] + c[0]; q[1] = a[1] + c[1]; q[2] = a[2] + c[2]; n = q; weight = w[i] + w[j]; }
+            cell_point(s, mat, low, g, x, y, z, n, weight);
+        }
+    }
+    return 0;
+}
+u32 n_cell_normals(u32 s) {                                    /* 1a0550: normals and weights of the eight corners, sums in the middle */
+    static const u8 of[4] = {0, 2, 1, 3}, bits[4] = {0, 8, 4, 12}; u32 *w = &G32(0x80a00c); float *n = &GF(0x809f08);
+    for (int l = 0; l < 2; l++) {
+        float *a = n + 32 * l, *mid = &GF(0x809ee8) + 4 * l; u32 *v = w + 4 * l;
+        for (int k = 0; k < 4; k++) { u32 c = CODES[of[k] + 4 * l] * 3, on = W32(s, 792 + bits[k]) >> (1 - l) & 1 ? 32512 : 0; memcpy(a + 4 * k, &G32(0x988478) + c, 12); memcpy(a + 16 + 4 * k, &G32(0x987878) + c, 12); v[k] = v[k + 8] = on; }
+        for (int k = 0; k < 3; k++) mid[k] = a[k] + a[4 + k] + a[8 + k] + a[12 + k];
+        G32(l ? 0x80a0c8 : 0x80a0c0) = (((v[0] + v[1]) & 0xfefe) >> 1) + (((v[2] + v[3]) & 0xfefe) >> 1);
+    }
+    return 0;
+}
+#define CODE4(a, b, c, d) (((a) & 2) << 2 | ((b) & 2) << 1 | ((c) & 2) | ((d) & 2) >> 1)
+#define CODE8(a, b, c, d) (((a) & 1) << 7 | ((b) & 1) << 6 | ((c) & 1) << 5 | ((d) & 1) << 4 | CODE4(a, b, c, d))
+u32 n_cells(u32 s, u32 cell, float *p, u32 way, u8 *mark, u32 odd) {      /* 1a0d08: nine columns of 32 cells as bits (704), one cell after the other upwards */
+    u32 *w = (u32 *)(s + 740), *v = (u32 *)(s + 792), *c = CODES; W32(s, 700) = cell; memcpy(w, (u32 *)(s + 704), 36); memcpy(v, (u32 *)(s + 776), 16); odd &= 255;
+    c[0] = CODE8(w[0], w[3], w[1], w[4]); c[2] = CODE8(w[3], w[6], w[4], w[7]); c[1] = CODE8(w[1], w[4], w[2], w[5]); c[3] = CODE8(w[4], w[7], w[5], w[8]);
+    for (s32 i = (s32)G32(0x806034); i > 0; i--, mark++) {
+        memcpy(c + 4, c, 16); mark[9] = c[2]; mark[81] = c[1]; mark[90] = c[3]; mark[0] = c[0]; for (int k = 0; k < 9; k++) w[k] >>= 1;
+        c[0] = (c[0] << 4 & 0xf0) | CODE4(w[0], w[3], w[1], w[4]); c[2] = (c[2] << 4 & 0xf0) | CODE4(w[3], w[6], w[4], w[7]); c[1] = (c[1] << 4 & 0xf0) | CODE4(w[1], w[4], w[2], w[5]); c[3] = (c[3] << 4 & 0xf0) | CODE4(w[4], w[7], w[5], w[8]);
+        if (w[4] & 1) { float q[4] = {p[0], p[1], p[2]}; node_call3(s, (u32)q, odd, way ? 0x01a0c58 + D : 0x01a0bc0 + D); }
+        odd = (odd - 4) & 255; for (int k = 0; k < 4; k++) v[k] >>= 1; p[1] += 1.0f; W32(s, 700)++;
+    }
+    mark[9] = c[2]; mark[81] = c[1]; mark[90] = c[3]; mark[0] = c[0]; return 0;
+}
 #ifdef MESHCHECK
 static u32 n_by_c; static void mesh_sum(u32 s) {
-    extern void say(const char *, ...); static u32 h = 2166136261u, n, points; u32 k = H16(s, 2634); h = sum(h, (void *)W32(s, 808), 3 * k); points += k; u32 m = (W32(s, 2516) - W32(s, 2512)) >> 1; for (u32 i = 0; i < m; i++) { u32 *a = (u32 *)(W32(s, 2452) + 12 * i), *b = (u32 *)(W32(s, 2524) + 12 * i), v[4] = {a[0] - W32(s, 48), a[1] - W32(s, 48), b[0] - W32(s, 48), a[2] + b[2]}; h = sum(h, v, 4); }
+    extern void say(const char *, ...); static u32 h = 2166136261u, n, points; u32 k = H16(s, 2634); h = sum(h, (void *)W32(s, 808), 3 * k); h = sum(h, (void *)W32(s, 816), 2 * k); h = sum(h, (void *)W32(s, 812), 3 * k); h = sum(h, (void *)W32(s, 820), k); h = sum(h, (void *)W32(s, 832), k); points += k; u32 m = (W32(s, 2516) - W32(s, 2512)) >> 1; for (u32 i = 0; i < m; i++) { u32 *a = (u32 *)(W32(s, 2452) + 12 * i), *b = (u32 *)(W32(s, 2524) + 12 * i), v[4] = {a[0] - W32(s, 48), a[1] - W32(s, 48), b[0] - W32(s, 48), a[2] + b[2]}; h = sum(h, v, 4); }
     if (++n % 50 == 0 || n < 5) say("MESHCHECK (%u by C) %u: %u points, %u strips, sum %08x\n", (unsigned)n_by_c, (unsigned)n, (unsigned)points, (unsigned)m, (unsigned)h);
 }
 u32 mesh_seen(u32 s, u32 a, u32 b) { mesh_sum(s); return node_call3(s, a, b, 0x0267ff8 + D); }

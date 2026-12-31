@@ -37,6 +37,20 @@ static void skin_check(const me_u32 *p, MeResult *r) {         /* mecheck.txt: t
         r->skinned++; r->skin_bad += bad; }
 }
 #define BASE_AND(cmd, a) { me_u32 x = (me_u32)(a); *o++ = 0x10000000 | (x >> 8 & 0x0f0000); *o++ = (me_u32)(cmd) << 24 | (x & 0xffffff); }
+#ifdef VERTLOG
+/* what the vertices of a picture are: sets with their size on the screen */
+void say(const char *f, ...); extern unsigned vl_pic; static struct { me_u32 v, n, type, px, dist, times; } vl[1500]; static int vl_n;
+static void vert_note(const Strip *b, const float *m, const float *p) {
+    float x = m[0] * b->c[0] + m[3] * b->c[1] + m[6] * b->c[2] + m[9], y = m[1] * b->c[0] + m[4] * b->c[1] + m[7] * b->c[2] + m[10], z = m[2] * b->c[0] + m[5] * b->c[1] + m[8] * b->c[2] + m[11];
+    float w = x * p[3] + y * p[7] + z * p[11] + p[15], r = __builtin_sqrtf(b->e[0] * b->e[0] + b->e[1] * b->e[1] + b->e[2] * b->e[2]) * __builtin_sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]), px = w > 1 ? r * p[0] / w * 240 : 9999;
+    if (vl_n < 1500) { vl[vl_n].v = (me_u32)b->v; vl[vl_n].n = b->n; vl[vl_n].type = b->type; vl[vl_n].px = px > 9999 ? 9999 : (me_u32)px; vl[vl_n].dist = w > 0 ? (me_u32)w : 0; vl_n++; }
+}
+static void vert_say(void) { if (vl_pic % 100 == 50) for (int i = 0; i < vl_n; i++) say("VL %u %x %u %u %x %u %u\n", vl_pic, (unsigned)vl[i].v, (unsigned)(vl[i].n >> 16), (unsigned)(vl[i].n & 0xffff), (unsigned)vl[i].type, (unsigned)vl[i].px, (unsigned)vl[i].dist); vl_n = 0; }
+#define VN(b, m) vert_note(b, m, proj)
+#else
+#define VN(b, m)
+#define vert_say()
+#endif
 /* Never read behind a record: the next line may not have been sent yet, and once in the cache its old content would stay.
    shift: added to every address written to (check run of the main CPU into other memory). engine: waits for records not yet there. */
 void me_work(const me_u32 *p, volatile MeShared *s, me_u32 shift, int engine, MeResult *r) {
@@ -58,7 +72,7 @@ void me_work(const me_u32 *p, volatile MeShared *s, me_u32 shift, int engine, Me
             for (int n = p[2]; n > 0; n--, e += 3) {
                 const Strip *b = (const Strip *)e[1];
                 for (int c = e[2]; c > 0; c--, b++) {
-                    if (outside(q, b->c, b->e)) { hidden++; continue; } verts += b->n & 0xffff;
+                    if (outside(q, b->c, b->e)) { hidden++; continue; } verts += b->n & 0xffff; VN(b, h);
                     if (e[0] != l_state) { l_state = e[0]; BASE_AND(0x0a, l_state) }
                     if (first) {
                         first = 0; if (p[1] != l_light) { l_light = p[1]; BASE_AND(0x0a, l_light) }
@@ -72,7 +86,7 @@ void me_work(const me_u32 *p, volatile MeShared *s, me_u32 shift, int engine, Me
             const Strip *b = 0; int count = 1; me_u32 v = p[1], type = p[2], pn = 0, index = 0; if (kind == R_STRIPS) { b = (const Strip *)p[1]; count = p[2]; } else { pn = p[3]; index = p[4]; }
             if (!planes_ok && kind != R_DRAW) { planes_of(planes, (const float *)head + 8, proj); planes_ok = 1; }
             for (; count > 0; count--, b++) {
-                if (kind == R_STRIPS) { v = (me_u32)b->v; type = b->type; pn = b->n; index = b->index; if (outside(planes, b->c, b->e)) { hidden++; continue; } verts += b->n & 0xffff; }
+                if (kind == R_STRIPS) { v = (me_u32)b->v; type = b->type; pn = b->n; index = b->index; if (outside(planes, b->c, b->e)) { hidden++; continue; } verts += b->n & 0xffff; VN(b, (const float *)head + 8); }
                 else if (kind == R_BOXDRAW && outside(planes, f + 5, f + 9)) { hidden++; continue; }
                 if (head_new) {
                     head_new = 0; const float *h = (const float *)head;
@@ -85,7 +99,7 @@ void me_work(const me_u32 *p, volatile MeShared *s, me_u32 shift, int engine, Me
         } }
         p += *p >> 8;
     }
-    r->hidden = hidden; r->verts = verts; r->words = words;
+    vert_say();     r->hidden = hidden; r->verts = verts; r->words = words;
 }
 
 /* ---------- starting, stopping, handing over ---------- */

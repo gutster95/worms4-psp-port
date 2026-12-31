@@ -1,5 +1,12 @@
 /* The game's graphics driver layer (XSPS2) on the PSP's GE.
    The original functions keep collecting vertex sources and states; the draw call, the shader binding and the matrices are played here. */
+#ifdef NOPIX                                                  /* experiment: vertices only, hardly any pixels */
+#define NOPIXW 1
+#define NOPIXH 1
+#else
+#define NOPIXW W
+#define NOPIXH H
+#endif
 #include "boot.h"
 #include "me.h"
 #include <psppower.h>
@@ -200,7 +207,18 @@ static void draw(u32 prim, u32 type, u32 n, const void *index, const void *v, co
 static void projection(void) { u32 *p = record(R_PROJ, 17, O_PROJ); if (p) memcpy(p + 1, proj, 64); }
 
 /* ---------- drawing ---------- */
-int fixed_set; static int cur_prim; static void *pool(u32 n) { n = (n + 15) & ~15u; if (pool_n + n > POOL_BYTES) { if (n_drop < 25) say("dropped %u bytes, pool %u, fixed %d prim %d\n", (unsigned)n, (unsigned)pool_n, fixed_set, cur_prim); n_drop++; return 0; } void *p = pools[frame_no & 1] + pool_n; pool_n += n; return p; }
+int fixed_set; static int cur_prim; 
+/* Vertices made anew in every picture (figures, particles, sprites): the first 160 KB lie in the video memory too.
+   Figures are written by the Media Engine, which cannot reach it: the graphics chip fetches the first 128 KB of them in one go before it starts to draw. */
+#define VPOOL (160 * 1024)
+#define VSKIN (128 * 1024)
+static u32 vskin, skin_top, *skin_size, *skin_kick;
+static u32 vpool, vpool_n, video_memory(void);
+static int for_me;                                          /* the piece asked for is written by the Media Engine, which cannot reach the video memory (another memory lies at that address there) */
+static void *pool(u32 n) {
+    n = (n + 15) & ~15u; if (vpool && !for_me && vpool_n + n <= VPOOL) { void *p = (void *)(vpool + (frame_no & 1) * VPOOL + vpool_n); vpool_n += n; return p; }
+    if (pool_n + n > POOL_BYTES) { if (n_drop < 25) say("dropped %u bytes, pool %u, fixed %d prim %d\n", (unsigned)n, (unsigned)pool_n, fixed_set, cur_prim); n_drop++; return 0; } void *p = pools[frame_no & 1] + pool_n; pool_n += n; return p; }
+static void pool_back(void *o, u32 given, u32 used) { u32 d = ((given + 15) & ~15u) - ((used + 15) & ~15u); if ((u32)o < 0x08000000) vpool_n -= d; else pool_n -= d; }      /* the end of the piece handed out last */
 static u16 same[2048 * 6]; static int quads_made;
 static void quads(int type, int size, int n, u8 *v, const float *lo, const float *hi) { /* four corners each, in strip order; the indices are always the same */
     if (n > 65535) n = 65532; u16 *ix = same; int fill = n; if (n <= 8192) fill = quads_made ? 0 : 8192; else if (!(ix = pool(n / 4 * 12))) return;
@@ -218,27 +236,50 @@ static Kept *kept; static u8 *cache; static u32 n_nokeep, skin_n, cache_n, n_kep
 /* The memory for kept vertices: blocks with a header (64 bytes) that names their set. The search goes on where the last one ended. Nothing
    free: sets not used for 120 pictures give their place away, then those not used for 40 (the GE may still read younger ones, and n_shape
    reports a use only every 32nd picture). One such search a picture is enough. */
-static Blk *kb, *rover; static u32 n_sweeps, full_at;
 #define SET pad[0]
 #define LOST pad[1]                                            /* picture in which the block was found without a set */
-static void sweep(u32 age) {
-    n_sweeps++; for (Blk *b = kb; b; b = b->next) { if (!b->used) continue; Kept *k = kept + b->SET;
-        if (k->v == (u8 *)(b + 1)) { if (frame_no - k->used > age) { k->v = 0; b->used = 0; } } else if (!b->LOST) b->LOST = frame_no; else if (frame_no - b->LOST > 2) b->used = 0; }
+typedef struct { Blk *first, *rover; u32 full_at, bytes; } Heap;
+static Heap in_ram, in_vram; static u32 n_sweeps, n_moved;
+#define IS_VRAM(v) ((u32)(v) < 0x08000000)
+static void sweep(Heap *p, u32 age) {
+    n_sweeps++; p->bytes = 0; for (Blk *b = p->first; b; b = b->next) { if (!b->used) continue; Kept *k = kept + b->SET;
+        if (k->v == (u8 *)(b + 1)) { if (frame_no - k->used > age) { k->v = 0; b->used = 0; } } else if (!b->LOST) b->LOST = frame_no; else if (frame_no - b->LOST > 2) b->used = 0; if (b->used) p->bytes += b->size + 64; }
+}
+static void heap_open(Heap *p, void *at, u32 size) { Blk *b = p->first = p->rover = (Blk *)at; b->size = size - 64; b->used = 0; b->next = 0; }
+static u8 *place_in(Heap *p, u32 need, u32 set) {
+    Blk *b = p->rover, *from = b; if (!b) return 0; do {
+        if (!b->used) {
+            while (b->next && !b->next->used) { Blk *o = b->next; if (o == from) from = b; b->size += o->size + 64; b->next = o->next; }
+            if (b->size >= need) { if (b->size >= need + 256) { Blk *r = (Blk *)((u8 *)(b + 1) + need); r->size = b->size - need - 64; r->used = 0; r->next = b->next; b->next = r; b->size = need; } b->used = 1; b->SET = set; b->LOST = 0; p->rover = b->next ? b->next : p->first; p->bytes += b->size + 64; return (u8 *)(b + 1); }
+        }
+        b = b->next ? b->next : p->first;
+    } while (b != from);
+    p->rover = p->first; return 0;
+}
+/* The PSP-2000 and later have 4 MB of video memory, 2 of them are normally hidden. Vertices that lie there cost the CPU nothing: read from the main memory, the
+   graphics chip's vertices (100,000 and more a picture) make every access of the CPU to the memory wait. Returns the bytes there are. */
+extern int sceGeEdramSetSize(int size); extern u32 sctrlHENFindFunction(const char *, const char *, u32); extern int kuKernelCall(void *, void *);
+static u32 video_memory(void) {
+    static u32 size; if (size) return size; size = sceGeEdramGetSize(); u32 was = size; int r = sceGeEdramSetSize(0x400000), k = 0;
+    if (sceGeEdramGetSize() < 0x400000) { u32 f = sctrlHENFindFunction("sceGE_Manager", "sceGe_driver", 0x5BAA5439), a[14] = {0x400000}; if (f) k = kuKernelCall((void *)f, a); say("video memory: driver function %08x, call %x, result %x\n", (unsigned)f, k, (unsigned)a[12]); }
+    size = sceGeEdramGetSize(); volatile u32 *lo = (volatile u32 *)0x44180000, *hi = (volatile u32 *)0x44380000; int ok = 0;
+    if (size >= 0x400000) { u32 o = *lo; *lo = 0x12345678; *hi = 0x9abcdef0; ok = *lo == 0x12345678 && *hi == 0x9abcdef0; *lo = o; }
+    say("video memory: %x before, set %x, now %x, upper half %s\n", (unsigned)was, (unsigned)r, (unsigned)size, ok ? "usable" : "NOT usable"); if (!ok) size = 0x200000; return size;
+}
+#define VRAM_USED (6 * FB_SIZE)                                /* five pictures and the depth buffer */
+static u8 *place_vram(u32 need, u32 set) {                     /* the video memory first; when it is full, sets not seen for 90 pictures leave it, looked for at most every 30th picture */
+    need = (need + 63) & ~63u; Heap *p = &in_vram; if (!p->first) heap_open(p, (void *)(0x04000000 + VRAM_USED), (vpool ? vpool - 0x04000000 : video_memory()) - VRAM_USED);
+    if (p->full_at && frame_no - p->full_at < 30) return 0;
+    u8 *v = place_in(p, need, set); if (v) return v; sweep(p, 90); if ((v = place_in(p, need, set))) return v; p->full_at = frame_no; return 0;
 }
 static u8 *place(u32 need, u32 set) {
-    need = (need + 63) & ~63u; if (!kb) { kb = rover = (Blk *)cache; kb->size = CACHE_BYTES - 64; kb->used = 0; kb->next = 0; } if (full_at == frame_no) return 0;
-    for (int pass = 0; pass < 3; pass++) {
-        if (pass) { sweep(pass == 1 ? 120 : 40); rover = kb; }
-        Blk *b = rover, *from = b; do {
-            if (!b->used) {
-                while (b->next && !b->next->used) { Blk *o = b->next; if (o == from) from = b; b->size += o->size + 64; b->next = o->next; }
-                if (b->size >= need) { if (b->size >= need + 256) { Blk *r = (Blk *)((u8 *)(b + 1) + need); r->size = b->size - need - 64; r->used = 0; r->next = b->next; b->next = r; b->size = need; } b->used = 1; b->SET = set; b->LOST = 0; rover = b->next ? b->next : kb; cache_n += need; return (u8 *)(b + 1); }
-            }
-            b = b->next ? b->next : kb;
-        } while (b != from);
-    }
-    full_at = frame_no; return 0;
+    u8 *v = place_vram(need, set); if (v) { cache_n += need; return v; }
+    need = (need + 63) & ~63u; if (!in_ram.first) heap_open(&in_ram, cache, CACHE_BYTES); if (in_ram.full_at == frame_no) return 0;
+    for (int pass = 0; pass < 3; pass++) { if (pass) { sweep(&in_ram, pass == 1 ? 120 : 40); in_ram.rover = in_ram.first; } if ((v = place_in(&in_ram, need, set))) { cache_n += need; return v; } }
+    in_ram.full_at = frame_no; return 0;
 }
+/* a set that lies in the main memory and is looked at the long way: move it if there is room by now. Its old block is freed three pictures later (LOST). */
+static void move_up(Kept *k, u32 set, u32 bytes) { if (IS_VRAM(k->v)) return; u8 *to = place_vram(bytes, set); if (to) { memcpy(to, k->v, bytes); k->v = to; n_moved++; } }
 static u32 whole(const u8 *p, u32 bytes) { u32 h = 0; if (!p) return 0; const u32 *q = (const u32 *)((u32)p & ~3u), *e = q + bytes / 4; for (; q + 3 < e; q += 4) h = (h ^ q[0] ^ q[1] << 7 ^ q[2] << 13 ^ q[3] << 19) * 0x01000193 + q[1]; for (; q < e; q++) h = (h ^ *q) * 0x01000193; return h; }
 static u32 pick(const u8 *p, u32 bytes) { u32 h = 0; if (!p || !bytes) return 0; bytes &= ~3u; for (int k = 0; k < 4; k++) h = (h ^ *(u32 *)((((u32)p + (u32)((u64)bytes * k / 4)) & ~3u))) * 0x01000193; return h; }
 typedef struct { const u8 *pc, *pt, *pr, *pn; int ct, cn, tt, tn, rt, rn, nt, nn, cs, ts, rs, ns, lit, sh, size, type; int small; } Src;
@@ -498,14 +539,15 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
     const u16 *index = 0; u8 *v = 0; float sx = 1, sy = 1, sz = 1; if (q.sh) { sx = GF(0x6f7340); sy = GF(0x6f7344); sz = GF(0x6f7348); }
     if (prim >= 5) {
         u32 set = f->r[16], ob = f->r[17]; static u32 said; if (q.ct != 4 || q.cn != 4) return 0; if (said < 6 && ++said) say("skin prim %u n %u uv %d*%d normals %d*%d\n", (unsigned)prim, (unsigned)n, q.tt, q.tn, q.nt, q.nn);
-        const u32 *bl = *(u32 **)(set + (prim == 6 ? 96 : 92)); Skinned *k = skin_set(&q, n, bl); if (!(v = pool(24 * (k ? k->nu : n) + 127))) return 0; v = (u8 *)(((u32)v + 63) & ~63u);      /* whole cache lines */
-        if (k) { if (!skin_record(k, v, ob, bl)) skin_packed(k, v, ob, bl); index = k->ix; } else skin(&q, n, v, ob, bl); type = GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D; prim = prim == 6 ? 3 : 2;
+        const u32 *bl = *(u32 **)(set + (prim == 6 ? 96 : 92)); Skinned *k = skin_set(&q, n, bl); for_me = me_on; v = pool(24 * (k ? k->nu : n) + 127); for_me = 0; if (!v) return 0; v = (u8 *)(((u32)v + 63) & ~63u);      /* whole cache lines */
+        if (k) { if (!skin_record(k, v, ob, bl)) skin_packed(k, v, ob, bl); index = k->ix; } else skin(&q, n, v, ob, bl); { u32 at = v - pools[frame_no & 1]; if (skin_size && at + 24 * (k ? k->nu : n) <= VSKIN) { v = (u8 *)vskin + at; if (skin_top < at + 24 * (k ? k->nu : n)) skin_top = at + 24 * (k ? k->nu : n); } } type = GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D; prim = prim == 6 ? 3 : 2;
     } else if (kept && (prim == 4 ? fixed_set && (n > 12 || rec_n >= 0) : fixed_set || n > 12)) {      /* sets of quads only where the game marks them as fixed */
         u32 h = ((u32)q.pc * 0x9e3779b1 ^ (u32)q.pr * 0x85ebca6b ^ n * 0xc2b2ae35) >> 20; Kept *k = 0; int t = 0; u32 h0 = h, hole = NKEPT, old = h;
         for (; t < 8; t++, h = (h + 1) & (NKEPT - 1)) { Kept *e = kept + h; if (e->pc == (u32)q.pc && e->pt == (u32)q.pt && e->pr == (u32)q.pr && e->pn == (u32)q.pn && e->n == n && e->fmt == (fmt ^ q.lit ^ q.small << 2)) { k = e; break; } if (!e->v && hole == NKEPT) hole = h; if (e->used < kept[old].used) old = h; }
         if (!k) { if (hole == NKEPT && frame_no - kept[old].used > 40) hole = old; if (hole < NKEPT) { h = hole; k = kept + h; t = 0; k->v = 0; k->changes = 0; k->born = 0; } else { h = h0; k = kept + h; t = 8; } }
         if (t < 8) k->used = frame_no;
         n_nokeep += t == 8;
+        if (t < 8 && k->v && rec_n >= 0) move_up(k, h, (q.size * n + 15) & ~15u);
         if (fixed_set && t < 8 && k->v && k->changes <= 3 && rec_n < 0 && ((frame_no + h) & 7)) { n_hit++; v = k->v; lo = k->lo; hi = k->hi; goto live; }   /* marked as fixed by the game */
         u32 sig = pick(q.pc, q.cs * n) + pick(q.pt, q.ts * n) * 3 + pick(q.pr, q.rs ? q.rs * n : 4) * 5 + pick(q.pn, q.ns * n) * 7;
         u32 full = 0; int look = !fixed_set && t < 8 && (!k->v || ((frame_no + h) & 15) == 0 || k->sig != sig);
@@ -523,7 +565,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
         if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set) rec_add(k, type, sx, sy, sz, prim == 4); lo = k->lo; hi = k->hi; }
     }
 #ifdef WHY
-    static u32 why_n; if (!v && n_draw > 900 && (frame_no % 50) < 2 && why_n < 700) { why_n++; say("WHY pic %u set %x %x %x %x n %u prim %u fmt %x fixed %d small %d rec %d room %d\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)prim, (unsigned)fmt, fixed_set, q.small, rec_n, full_at == frame_no); }
+    static u32 why_n; if (!v && n_draw > 900 && (frame_no % 50) < 2 && why_n < 700) { why_n++; say("WHY pic %u set %x %x %x %x n %u prim %u fmt %x fixed %d small %d rec %d room %d\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)prim, (unsigned)fmt, fixed_set, q.small, rec_n, in_ram.full_at == frame_no); }
 #endif
     live:;
 #ifdef WHY
@@ -586,7 +628,7 @@ u32 gx_sprites(Frame *f, Ctx *c) {
         u32 c0 = ~0u, c1 = ~0u; if (col) { u32 k = col[i & many], m = i < lim ? 0 : mode; c0 = m == 2 || m == 3 ? ca : k; c1 = m == 1 || m == 3 ? cb : k; }
         float x = pos[0], y = pos[1], q = pos[2]; *v++ = (struct V){u0, v0, c0, x - xx - yx, y - xy - yy, q}; *v++ = (struct V){u1, v0, c0, x + xx - yx, y + xy - yy, q}; *v++ = (struct V){u0, v1, c1, x - xx + yx, y - xy + yy, q}; *v++ = (struct V){u1, v1, c1, x + xx + yx, y + xy + yy, q};
     }
-    pool_n -= (n * 80 + 15 & ~15u) - ((u32)((u8 *)v - (u8 *)o) + 15 & ~15u); int k = v - o; if (!k) return 0; n_draw++; n_vert += k; if (head(0, model, 1, 1, 1, G32(0x6f6d00)))
+    pool_back(o, n * 80, (u32)((u8 *)v - (u8 *)o)); int k = v - o; if (!k) return 0; n_draw++; n_vert += k; if (head(0, model, 1, 1, 1, G32(0x6f6d00)))
     quads(GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 20, k, (u8 *)o, 0, 0); return 0;
 }
 
@@ -608,15 +650,18 @@ void gx_begin(Frame *f, Ctx *c) {
 #ifdef DBLTEST
     { static int once; if (!once++) dbl_test(); }
 #endif
-    if (!started) { started = 1; for (int i = 0; i < 2; i++) { lists[i] = gx_alloc(LIST_BYTES); pools[i] = gx_alloc(POOL_BYTES); if (!lists[i] || !pools[i]) { say("no memory for the lists\n"); finish(); } streams[i] = gx_alloc(STREAM_BYTES); outs[i] = gx_alloc(OUT_BYTES); state_mem[i] = gx_alloc(STATE_BYTES); if (!streams[i] || !outs[i] || !state_mem[i]) { say("no memory for the records\n"); finish(); } }
+    if (!started) { started = 1; if (video_memory() >= 0x400000) vpool = 0x04400000 - 2 * VPOOL - VSKIN, vskin = 0x04400000 - VSKIN; for (int i = 0; i < 2; i++) { lists[i] = gx_alloc(LIST_BYTES); pools[i] = gx_alloc(POOL_BYTES); if (!lists[i] || !pools[i]) { say("no memory for the lists\n"); finish(); } streams[i] = gx_alloc(STREAM_BYTES); outs[i] = gx_alloc(OUT_BYTES); state_mem[i] = gx_alloc(STATE_BYTES); if (!streams[i] || !outs[i] || !state_mem[i]) { say("no memory for the records\n"); finish(); } }
         if (me_check) { check_mem = gx_alloc(OUT_BYTES); say("check of the Media Engine: %s\n", check_mem ? "on" : "no memory"); } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES + SKIN_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); geos = gx_alloc(NGEO * sizeof *geos); strips = gx_alloc(NSTRIP * (sizeof *strips + 2));       /* and behind them the table of geo_pack */
          if (!strips) geos = 0; geo_clear(); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
         sceGuInit(); sceGuSetCallback(GU_CALLBACK_FINISH, ge_done); sceGuStart(GU_DIRECT, lists[0]); sceGuDispBuffer(W, H, 0, 512); sceGuFinish(); sceGuSync(0, 0); sceGuDisplay(GU_TRUE); }
-    fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_matrix = 0; light_list[0] = light_list[1] = 0;
+    fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = vpool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_matrix = 0; light_list[0] = light_list[1] = 0;
     if (geo_full) geo_pack();
     if (cache_full) { sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); if (skins) memset(skins, 0, NSKIN * sizeof *skins); skin_n = 0; cache_full = 0; n_flush++; }
     sceGuStart(GU_SEND, lists[frame_no & 1]); sceGuDrawBuffer(GU_PSM_5650, (void *)(frame_no % NFB * FB_SIZE), 512); sceGuDepthBuffer((void *)(NFB * FB_SIZE), 512);
-    sceGuOffset(2048 - W / 2, 2048 - H / 2); sceGuViewport(2048, 2048, W, H); sceGuDepthRange(65535, 0); sceGuScissor(0, 0, W, H); sceGuEnable(GU_SCISSOR_TEST); sceGuEnable(GU_CLIP_PLANES); sceGuEnable(GU_BLEND); sceGuEnable(GU_DITHER); { static const ScePspIMatrix4 dm = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}}; sceGuSetDither(&dm); } sceGuShadeModel(GU_SMOOTH);
+    skin_size = skin_kick = 0; skin_top = 0; if (vskin && me_on) {      /* how much there is to fetch is only known at the end */
+        u32 *a = lists[frame_no & 1], from = sceGuCheckList() / 4; sceGuCopyImage(GU_PSM_8888, 0, 0, 512, VSKIN / 2048, 512, pools[frame_no & 1], 0, 0, 512, (void *)vskin); sceGuTexSync();
+        for (u32 i = from, e = sceGuCheckList() / 4; i < e; i++) { if (a[i] >> 24 == 0xee) skin_size = a + i; if (a[i] >> 24 == 0xea) skin_kick = a + i; } if (!skin_size || !skin_kick) skin_size = 0; }
+    sceGuOffset(2048 - W / 2, 2048 - H / 2); sceGuViewport(2048, 2048, W, H); sceGuDepthRange(65535, 0); sceGuScissor(0, 0, NOPIXW, NOPIXH); sceGuEnable(GU_SCISSOR_TEST); sceGuEnable(GU_CLIP_PLANES); sceGuEnable(GU_BLEND); sceGuEnable(GU_DITHER); { static const ScePspIMatrix4 dm = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}}; sceGuSetDither(&dm); } sceGuShadeModel(GU_SMOOTH);
     sceGuDisable(GU_CULL_FACE); sceGuDisable(GU_FOG); sceGuDisable(GU_LIGHTING); sceGuColorMaterial(GU_AMBIENT | GU_DIFFUSE); sceGuDepthMask(GU_FALSE); sceGuClearColor(clear_colour); sceGuClearDepth(0); sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
     ScePspFMatrix4 id = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}; sceGuSetMatrix(GU_VIEW, &id);
     sp = sp_sent = streams[frame_no & 1]; out_n = state_n = 0; if (me_on) me_begin(sp); sceGuCallList(outs[frame_no & 1]); { u32 *p = record(R_START, W_START, 0); p[1] = (u32)outs[frame_no & 1]; } projection();
@@ -690,6 +735,9 @@ static void present(void *fb) {
     n_swaps++; if ((int)sceDisplayGetVcount() == swap_vc) { n_early++; if (wait) { u32 t = sceKernelGetSystemTimeLow(); sceDisplayWaitVblankStart(); idle_us += sceKernelGetSystemTimeLow() - t; } }
     sceDisplaySetFrameBuf(fb, 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); swap_vc = sceDisplayGetVcount();
 }
+#ifdef VERTLOG
+unsigned vl_pic;
+#endif
 extern float tiny_grow; u32 n_over, busy_us; int gx_over;          /* gx_over: 1 too much work, 2 far too much (explosions) */
 void gx_end(Frame *f, Ctx *c) {
     extern volatile int wd_stop; extern void report_hang(void);
@@ -699,6 +747,10 @@ void gx_end(Frame *f, Ctx *c) {
     {   /* brake.txt: the work of every picture of a match takes that many percent longer; the emulator then behaves like the PSP (120) */
         static int brake = -1; if (brake < 0) { brake = 0; extern char home[]; char h[160] = {0}, b[8] = {0}; snprintf(h, sizeof h, "%s/brake.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, b, 7); sceIoClose(o); sscanf(b, "%d", &brake); } }
         if (brake > 0 && n_draw > 300) { u32 t = sceKernelGetSystemTimeLow(), w = t - t_frame - idle_us; if (w < 200000) while (sceKernelGetSystemTimeLow() - t < w * brake / 100) ; } }
+#ifdef VERTLOG
+    { extern unsigned vl_pic; vl_pic = frame_no; }
+#endif
+    if (skin_size) { if (skin_top) *skin_size = 0xee000000 | ((skin_top + 2047) / 2048 - 1) << 10 | 511; else *skin_kick = 0; }
     in_frame = 0; records_end(); fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     {   /* too much work for 30 pictures a second? Then particles and changing displays go at half rate (fast.c). load.txt: 0 never, 1 always */
         static int fix = -2; static u32 load; if (fix == -2) { fix = -1; extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/load.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); fix = t == '1'; } }
@@ -714,6 +766,9 @@ void gx_end(Frame *f, Ctx *c) {
     if (n_draw) { extern void trace_picture(u32); trace_picture(n_draw); }
     { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 60 == 0 && full >= 480 && full <= 1140) { last = full; shot(full / 60 - 7); } }
 
+#ifdef NOGE
+    if (n_draw > 300) { u32 *l = (u32 *)lists[frame_no & 1]; l[0] = 0x0f000000; l[1] = 0x0c000000; }      /* the graphics chip gets nothing to do: how much does it slow down the CPU? */
+#endif
     sceKernelDcacheWritebackAll(); sent = frame_no; ge_start = sceKernelGetSystemTimeLow(); sceGuSendList(GU_TAIL, lists[frame_no & 1], 0); u32 mine = frame_no++; { extern u32 pic_no; pic_no = frame_no; }
     /* far enough ahead? While loading a second thread draws too: everyone waits for his own picture, otherwise the more important one takes every free place */
     if (ahead > 0) { u32 w = sceKernelGetSystemTimeLow(); while ((s32)(mine - shown) > ahead + 1) sceDisplayWaitVblankStart(); gate_us = sceKernelGetSystemTimeLow() - w; }
@@ -737,6 +792,6 @@ void gx_report(void) {
     say("switches of the picture: %u, %u of them in the same vblank as the one before\n", (unsigned)n_swaps, (unsigned)n_early);
     say("runs: %u with %u shapes, %u shapes one by one\n", (unsigned)n_runs, (unsigned)n_run_shapes, (unsigned)n_run_not);
     say("lights: %u, %u of them worked out\n", (unsigned)n_lights_in, (unsigned)n_lights_out);
-    { extern u32 n_emitters, n_emitters_saved; say("emitters: %u turns, %u left out\n", (unsigned)n_emitters, (unsigned)n_emitters_saved); } say("shapes on the short way: %u draws, %u geometries on the long way, %u strips, made room %u times\n", (unsigned)n_fastdraw, (unsigned)n_slowgeo, (unsigned)n_strips, (unsigned)n_packs); say("fast textures: %u made, %u bytes\n", (unsigned)n_fast, (unsigned)tex_fast_bytes); say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes, %u without a place, %u sweeps\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n, (unsigned)n_nokeep, (unsigned)n_sweeps);
+    { extern u32 n_emitters, n_emitters_saved; say("emitters: %u turns, %u left out\n", (unsigned)n_emitters, (unsigned)n_emitters_saved); } say("shapes on the short way: %u draws, %u geometries on the long way, %u strips, made room %u times\n", (unsigned)n_fastdraw, (unsigned)n_slowgeo, (unsigned)n_strips, (unsigned)n_packs); say("vertices of a picture: %u KB of the video memory, %u KB beside it\n", (unsigned)vpool_n / 1024, (unsigned)pool_n / 1024); say("vertices kept: %u KB in the video memory, %u moved there later, %u searches for old ones\n", (unsigned)in_vram.bytes / 1024, (unsigned)n_moved, (unsigned)n_sweeps); say("fast textures: %u made, %u bytes\n", (unsigned)n_fast, (unsigned)tex_fast_bytes); say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes, %u without a place, %u sweeps\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n, (unsigned)n_nokeep, (unsigned)n_sweeps);
     for (u32 i = frame_no > 20 ? frame_no - 20 : 0; i + 1 < frame_no; i++) say("  picture %u: %u us since the last one, busy %u us, GE %u us, %u draws, %u vertices\n", (unsigned)i, (unsigned)hist[i & 63].cpu, (unsigned)hist[i & 63].busy, (unsigned)hist[i & 63].ge, (unsigned)hist[i & 63].draws, (unsigned)hist[i & 63].verts);
 }

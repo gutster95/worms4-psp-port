@@ -304,3 +304,16 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * Together: StormTheCastle 7.87 -> 6.90 s, ReSubmission 7.42 -> 6.34 s (best builds in between: 6.55 and 6.08 s; the difference is where code and data lie).
 * Tried in vain: `kids.txt` on 3bbb58, 1eeac8, 1ed9d8 and 3b9d40 at once stops the PSP while loading (twice; PPSSPP does not). Without stop watches five loads in a row went well.
 * Next for loading: cells (1a12a8) 0.54 s, 197058 0.24 s, 1ed9d8 0.54 s.
+
+## The graphics chip slowed the CPU down: vertices in the video memory (PSP, 444 MHz, StormTheCastle)
+
+* In heavy scenes every function took longer, not a single one. Test: the chip gets an empty list (`EXTRA=-DNOGE`): explosion 42 -> 34 ms, plateau 34.8 -> 28.8 ms of work, with more draws.
+  With hardly any pixels (`EXTRA=-DNOPIX`, scissor of one pixel) it stayed slow: so it is the vertices, 100,000 to 135,000 a picture (`EXTRA=-DVERTLOG`: more than half of them the land), not textures or pixels.
+* The PSP-2000 and later have 4 MB of video memory, 2 of them hidden: `sceGeEdramSetSize(4 MB)`, through the kernel library because the user version fails (8002013a).
+  2.3 MB are free behind the pictures. Kept vertices lie there first (`place_vram`), sets seen again later move there (`move_up`): plateau 31 ms, explosion 37.5.
+* Vertices of particles and sprites are written there directly (`VPOOL`). The Media Engine cannot reach the video memory (other memory lies at that address on its side; it stopped, and the sound with it).
+  Figures stay in the main memory and the graphics chip fetches them in one copy at the start of its list (`VSKIN`, 128 KB at most).
+* Points of a cell of the land (19a738, 1a0550) and the columns of cells (1a0d08) in C, 24 KB of code less: 69,439 points with coordinates, normals, weights equal (`MESHCHECK`, now over everything a point has).
+  Loading 6.90 -> 6.38 s, explosion 44.2 -> 42.3 ms.
+* All together: plateau 35 -> 27 to 28 ms (28 -> 30 pictures a second), three worst seconds of the explosion 44 -> 35 ms (23 -> 28 to 29), time of the graphics chip 17 -> 10.5 ms. ReSubmission: 30 all the time, worst second 31.4 ms.
+  Nothing is left out for it. Seen on pictures from the PSP itself (`scrshot` of PSPLink; writing pictures from the game over USB stops the connection).

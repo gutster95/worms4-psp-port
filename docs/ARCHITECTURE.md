@@ -31,7 +31,7 @@ with `LIVEMASK=1`).
 | 0x0a800000 | stubs, helper address in word 0; code of the hooks from +0x1f0000 |
 | 0x0aa00000 | PS2 hardware registers as plain memory, played by the thread "hw" |
 | behind it | graphics memory: display lists, vertex pools, kept vertices, converted textures; the PS2 sound chip's 2 MB |
-| video memory | five pictures of 512 x 272 in 16 bits, behind them the depth buffer; 0.5 MB free |
+| video memory (4 MB, PSP-2000 and later) | five pictures of 512 x 272 in 16 bits, the depth buffer, kept vertices (about 1.9 MB), at the end two times 160 KB for the vertices of a picture and 128 KB for figures. Vertices belong here: read from the main memory they make the CPU wait. The Media Engine cannot reach it. |
 
 ## Runtime (`runtime/boot`)
 * `kernel.c`: PS2 threads and semaphores on PSP threads. The main thread must stay on its own PSP stack: moving sp to the
