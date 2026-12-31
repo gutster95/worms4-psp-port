@@ -247,3 +247,22 @@ The sampling profiler must not write to the volatile memory at 0x08400000 withou
   changing displays get a turn every second picture, until the work is below 26 ms (`load.txt` 0 never, 1 always).
 * `make DRAWLOG=1` keeps its log in the 4 MB of volatile memory, taken only in a match (the dialog of the savegames needs it).
 * **Not measured on the PSP yet:** all of this; the PSP has to be restarted first.
+
+## Quads, explosions, pictures at even distances (2026-12-31, all in PPSSPP, StormTheCastle)
+
+The PSP hung and could not be reached, so nothing here is measured on it yet.
+
+* **Quads** (3ccf10) go the short way to the Media Engine too, kept as strips with an index: 15.2 -> 14.7 ms a picture (`noquads.txt`).
+* **Cutting an explosion out of the land** (1dfab8, 1f0768): the original asks for each cell of a cube of 7 x 7 x 7 whether it is solid and works out where it lies. Now all cells of a cube
+  near the explosion are found at its first cell and rows, layers and cubes without any are left; the original still decides about each cell. 7.5-11.7 -> 1.3-2.2 ms.
+  Corner masks (1e2cf0, 1e2ed8) in C, by columns. `EXTRA=-DCARVECHECK`: every corner equal, no cell cut out that was not foreseen.
+* **Even distances**: until now a picture was shown as soon as it was done, 25 to 60 a second. Now one every second vblank from a stock of two (ARCHITECTURE.md). With `brake.txt` 120
+  (work 25 to 45 ms) nearly all single long pictures disappear from the screen.
+  Found on the way: the first version stood still while loading. Two threads draw there, and the more important one took every free place while the other waited; everyone now waits for his own
+  picture. Waiting for a vblank in `hw.c` could take two of them; it takes one now.
+* **What an explosion leaves behind** is spread out: light on the land (2.0 ms a picture), the computer player's map (1.2), crater shapes (up to 11 ms, now every 2nd picture, under load every
+  4th). Worst second of the test match with the brake: 45.2 -> 35.6 ms of work. Visible: craters and their shadows take up to about a second longer to get their final shape, mostly behind the smoke.
+* The computer player had 3 ms for its plan in every picture, also when there was no time left. Now 1 to 7 ms, what the last picture did not use.
+* Game with real time (no `seed.txt`), brake 120, 29 s of a match on the heaviest map: 2 pictures of about 870 came one vblank late. Game clock: 10,010 ms in 10,009 ms.
+* A function named in `hooks.c` with a leading zero (0x01c8c60) is moved to the hot area by the next translation, and a hook at its old place never runs. Only good for functions that are not hot.
+* Left: the first second after loading (many vertices converted for the first time), 219c38 (oil drum, 6-20 ms once), 3b7860 (messages, 7-12 ms when a weapon is fired or a crate falls).

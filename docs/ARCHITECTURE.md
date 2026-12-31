@@ -25,12 +25,13 @@ with `LIVEMASK=1`).
 ## Memory (PSP-3000, large memory mode)
 | Address | Content |
 |---|---|
-| 0x08400000 | the 4 MB that all PSP programs may lock: the PS2 sound chip's 2 MB, the rest free |
+| 0x08400000 | the 4 MB that all PSP programs may lock (`sceKernelVolatileMemLock`). The PSP's own dialogs (savegames, keyboard) need them, so they are only taken for a short time: walk map while loading, profiler, draw log |
 | 0x08804000 | our program (w4boot) |
 | 0x08900000 | game image, bss and game heap up to 0x0a7ff000 |
 | 0x0a800000 | stubs, helper address in word 0; code of the hooks from +0x1f0000 |
 | 0x0aa00000 | PS2 hardware registers as plain memory, played by the thread "hw" |
-| behind it | graphics memory: display lists, vertex pools, kept vertices, converted textures |
+| behind it | graphics memory: display lists, vertex pools, kept vertices, converted textures; the PS2 sound chip's 2 MB |
+| video memory | five pictures of 512 x 272 in 16 bits, behind them the depth buffer; 0.5 MB free |
 
 ## Runtime (`runtime/boot`)
 * `kernel.c`: PS2 threads and semaphores on PSP threads. The main thread must stay on its own PSP stack: moving sp to the
@@ -38,7 +39,7 @@ with `LIVEMASK=1`).
 * `hooks.c`: replaces whole game functions (`hooks`, light call through `hook_tramp`), jumps straight to C library functions
   (`direct`) and watches a few places (`observers`, `light`). `fast.c`: hot game functions rewritten in C.
 * `gfx.c`: replaces the PS2 graphics driver (VU1/GIF) with GE lists. Vertices are converted once and kept; sets the game
-  does not call fixed are checked at sample points every picture and completely every 16th picture.
+  does not call fixed are checked at sample points every picture and completely every 32nd picture. Sets of quads are kept as strips with an index.
 * `me.c`: runs on the Media Engine: reads the records `gfx.c` writes during a picture, leaves out what is not in view, writes the GE commands; between
   records it mixes sound. PPSSPP, `nome.txt`: the main CPU does both. Shapes that follow each other with one matrix are one record (`R_RUN`). Rules: it writes only to its own memory, uncached; it never reads behind a record.
 * Sound: the game keeps its own library (Sensaura CODA) as translated code. `sal.c` stands in for the library's driver on the I/O processor: it takes the lists of
@@ -55,7 +56,25 @@ with `LIVEMASK=1`).
 * `snddump.txt` next to the program: everything played goes to `sound.raw`; `soundraw.py` shows level and gaps, makes a WAV.
 * `tools/analysis/`: `samp.py` (samples), `counters.py` (CPU counters), `stubcost.py`, `dis.py <addr>` (original code).
 
+### Pictures at even distances
+A thread (`show_thread` in `gfx.c`) shows one finished picture every second vblank: 30 a second, never more. The game may be two pictures in front of the screen (`ahead`), so a single
+long picture (an explosion, a crater) uses up the stock and is not seen. Price: about 66 ms more from a button to the screen. `ahead.txt` with 0: no stock, each picture shown at once, as before.
+* Picture k lies in buffer k % 5. After sending it to the GE the game waits until the screen has reached picture k - 3. Each thread waits for its own picture: while loading two threads draw.
+* The time a picture stands for (`show_time`, given to the game in `o_time_step`) is what the screen shows, two vblanks, plus the vblanks the screen had to wait, at most 40 ms in one go.
+  Not the time the CPU took: with a stock that is shorter or longer than what is seen. Runs with `seed.txt` always pass 40 ms.
+* Before the PSP's keyboard comes up the stock is shown and the thread stands still (`show_hold`).
+* Log: "shown 30, after 2 vblanks 30, 3: 0 ..." once a second. This line says whether the picture is smooth; "work" says how much there was to do.
+
+### Too much work
+`gx_over` is set above 30.5 ms of work on average and cleared below 26 ms (`load.txt`: 0 never, 1 always). Then these get fewer turns: particle emitters, displays that change, the light on
+the land after an explosion, the computer player's walk map, the shapes of the land around craters. The computer player plans in the time the last picture had left (1 to 7 ms).
+
+### Savegames, keyboard
+`save.c` stands in for Sony's memory card library: one card in memory with one file, kept as a PSP savegame through the utility. `osk.c` patches two calls of the game's keyboard and brings up the PSP's.
+
 ## Tests
+`brake.txt` with 120 makes every picture of a match take 120 % longer in PPSSPP, about what the real PSP needs. Good for pacing and load control, not for finding out what is dear on the PSP.
+
 `tests/diff.c` interprets the original function and its translation side by side on the PC and compares all registers at
 every common instruction plus the memory. `runtime/samp` is a small kernel module that notes the program counter about
 1000 times a second on the real PSP.
