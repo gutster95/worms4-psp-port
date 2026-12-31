@@ -431,12 +431,12 @@ void o_reach(Frame *f, Ctx *c) {
     if (!(++n % 2000)) say("search: %u found, sum %08x\n", (unsigned)n, (unsigned)sum);
 }
 #else
-#define PLAN_US 3000
+#define PLAN_US 7000
 #endif
 /* Runs with a fixed seed (tests) count nodes instead of the time: every run is the same then. */
 #define PLAN_NODES 12
 extern u32 seed; u32 n_plans, n_plans_cut, n_plans_drained, plan_most, n_plan_nodes, plan_us; static u32 plan_nodes; SceUID plan_thread = -1;
-static SceUID plan_go, plan_back; static u32 plan_gp, plan_t0; static int plan_busy, plan_on, plan_hurry;
+static SceUID plan_go, plan_back; static u32 plan_gp, plan_t0, plan_us_max = 3000; static int plan_busy, plan_on, plan_hurry;
 static int plan_main(SceSize n, void *a) {
     static Ctx c __attribute__((aligned(16))); u32 io[13]; set_ctx(&c);
     for (;;) { sceKernelWaitSema(plan_go, 1, 0); memset(io, 0, sizeof io); io[12] = plan_gp; game_call(hot_addr(0x104730), io); plan_busy = 0; sceKernelSignalSema(plan_back, 1); }
@@ -447,12 +447,14 @@ static void plan_run(void) {        /* a new step or the rest of the last one */
 }
 static void plan_pause(void) {
     if (!plan_on) return;
-    n_plan_nodes++; plan_nodes++; if (plan_hurry || (seed ? plan_nodes <= PLAN_NODES : sceKernelGetSystemTimeLow() - plan_t0 < PLAN_US)) return;
+    n_plan_nodes++; plan_nodes++; if (plan_hurry || (seed ? plan_nodes <= PLAN_NODES : sceKernelGetSystemTimeLow() - plan_t0 < plan_us_max)) return;
     sceKernelSignalSema(plan_back, 1); sceKernelWaitSema(plan_go, 1, 0);
 }
 void o_plan_end(Frame *f, Ctx *c) { if (plan_on || !plan_busy) return; plan_hurry = 1; plan_run(); plan_hurry = 0; n_plans_drained++; }
 u32 n_plan(void) {
-    static u32 pic, spent; float *budget = (float *)(0x5b6104 + D); if (pic != pic_no) { pic = pic_no; spent = 0; plan_nodes = 0; }
+    static u32 pic, spent; float *budget = (float *)(0x5b6104 + D); if (pic != pic_no) {
+        extern u32 busy_us; u32 others = busy_us - (pic_no - pic == 1 && spent < busy_us ? spent : 0);        /* the work of the last picture without the planning */
+        plan_us_max = others > 28000 ? 1000 : 29000 - others > PLAN_US ? PLAN_US : 29000 - others; pic = pic_no; spent = 0; plan_nodes = 0; }
     if (plan_thread < 0) {
         plan_go = sceKernelCreateSema("plan", 0, 0, 1, 0); plan_back = sceKernelCreateSema("planned", 0, 0, 1, 0);
         plan_thread = sceKernelCreateThread("plan", plan_main, sceKernelGetThreadCurrentPriority(), 0x10000, THREAD_ATTR_USER | THREAD_ATTR_VFPU, 0); sceKernelStartThread(plan_thread, 0, 0);
@@ -460,7 +462,7 @@ u32 n_plan(void) {
     asm volatile("move %0, $28" : "=r"(plan_gp));
     *budget -= 100; if (*budget > 100) *budget = 200; W32(0x5b6108 + D, 0)++;
     while (plan_busy || (W32(0x5b60fc + D, 0) != 7 && *budget < 100)) {
-        if (seed ? plan_nodes >= PLAN_NODES || spent >= 1000000 : spent >= PLAN_US) { *budget = 100; n_plans_cut++; break; }
+        if (seed ? plan_nodes >= PLAN_NODES || spent >= 1000000 : spent >= plan_us_max) { *budget = 100; n_plans_cut++; break; }
         if (!plan_busy) n_plans++, plan_nodes++;
         u32 t = sceKernelGetSystemTimeLow(); plan_t0 = t - spent; plan_run(); t = sceKernelGetSystemTimeLow() - t; spent += t; plan_us += t; if (t > plan_most) plan_most = t;
     }

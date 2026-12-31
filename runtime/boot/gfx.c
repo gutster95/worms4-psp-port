@@ -679,7 +679,7 @@ static void present(void *fb) {
     n_swaps++; if ((int)sceDisplayGetVcount() == swap_vc) { n_early++; if (wait) { u32 t = sceKernelGetSystemTimeLow(); sceDisplayWaitVblankStart(); idle_us += sceKernelGetSystemTimeLow() - t; } }
     sceDisplaySetFrameBuf(fb, 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); swap_vc = sceDisplayGetVcount();
 }
-u32 n_over; int gx_over;
+u32 n_over, busy_us; int gx_over;
 void gx_end(Frame *f, Ctx *c) {
     extern volatile int wd_stop; extern void report_hang(void);
     { extern volatile int exit_asked; if (exit_asked) { exit_asked = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending: PS button\n"); sceDisplayWaitVblankStart(); finish(); } }
@@ -691,7 +691,7 @@ void gx_end(Frame *f, Ctx *c) {
     in_frame = 0; records_end(); fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     {   /* too much work for 30 pictures a second? Then particles and changing displays go at half rate (fast.c). load.txt: 0 never, 1 always */
         static int fix = -2; static u32 load; if (fix == -2) { fix = -1; extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/load.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); fix = t == '1'; } }
-        u32 w = hist[frame_no & 63].busy; if (w > 60000) w = 60000; load += (s32)(w - load) / 8; if (load > 30500) gx_over = 1; else if (load < 26000) gx_over = 0; if (fix >= 0) gx_over = fix; n_over += gx_over; }
+        u32 w = hist[frame_no & 63].busy; if (w > 60000) w = 60000; busy_us = w; load += (s32)(w - load) / 8; if (load > 30500) gx_over = 1; else if (load < 26000) gx_over = 0; if (fix >= 0) gx_over = fix; n_over += gx_over; }
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; if (ahead < 0) show_start(); if (!ahead) { fps_draw((frame_no - 1) % NFB * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % NFB * FB_SIZE)); } }
     { extern int osk_between(u32), osk_wanted(void); int stop = osk_wanted(); if (stop) show_hold(1); if (osk_between(frame_no)) { swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; } if (stop) show_hold(0); }
 #ifdef DRAWLOG
