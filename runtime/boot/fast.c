@@ -294,7 +294,7 @@ extern u32 node_call(u32 a, u32 b, u32 fn), hot_addr(u32 a);
    name of the task's class, then by the task's number. The earliest event that is due is taken out, its task runs and says when it wants to run
    again: 0 = finished, -1 = not at all. The original fetched both names through six calls for every comparison; a class keeps its name, so it is
    remembered by the table of virtual functions. EXTRA=-DSCHEDTEST compares every remembered name with a fetched one. */
-u32 n_events, n_names; static u32 h_alloc, h_alloc2, h_free;
+u32 n_events, n_names; static u32 sched_now; static u32 h_alloc, h_alloc2, h_free;
 #define MANAGER G32(0x805b1c)
 static u32 task_of(u32 id) { if (id == ~0u) return 0; u32 e = W32(W32(MANAGER, 28), 0) + (id & 0xfff) * 36; return W32(e, 20) == id ? W32(e, 12) : 0; }
 static const char *name_fetch(u32 task) { u32 k = node_call(task, 0, VT(task, 20)); return *(const char **)node_call(k, 0, VT(k, 24)); }
@@ -318,7 +318,7 @@ static void vec_grow(u32 *v, u32 size) {
 extern u32 task_watch; extern u32 task_timed(u32 task, u32 time, u32 fn);
 static inline u32 node_callt(u32 task, u32 time, u32 fn) { return task_watch ? task_timed(task, time, fn) : node_call(task, time, fn); }
 void n_schedule(u32 *queues, u32 number, u32 now) {
-    B8(0x6fb4c8 + D, 0) = 1;
+    B8(0x6fb4c8 + D, 0) = 1; sched_now = now;
     while (!B8(MANAGER, 56)) {
         u32 best = ~0u, *q = 0; for (u32 i = 0; i < number; i++) { const u32 *v = (u32 *)queues[3 * i]; if (v[0] == v[1]) continue; u32 t = W32(v[0], 4); if (t <= now && t < best) { best = t; q = queues + 3 * i; } }
         if (!q) return; u32 *v = (u32 *)q[0], id = W32(v[0], 0), time = W32(v[0], 4), rest = v[1] - v[0] - 8; if (rest) memmove((void *)v[0], (void *)(v[0] + 8), rest); v[1] -= 8;
@@ -392,21 +392,27 @@ u32 n_shade(u32 land) {
 
 /* 22ec10(emitter, time): moves all particles of an emitter, about 55 a picture on StormTheCastle. It works with the time since its last turn (+40), so emitters whose
    particles were drawn outside the view (gfx.c, particles_unseen) get a turn every 4th picture only. Entered through its table of functions (emitter_hook). */
-extern int particles_unseen(u32 set); u32 n_emitters, n_emitters_saved; static u32 h_emitter;
+extern int particles_unseen(u32 set); extern int gx_over; u32 n_emitters, n_emitters_saved; static u32 h_emitter;
 static u32 n_emitter(u32 me, u32 time) {
     u32 ob = W32(me, 292), dt = time - W32(me, 40); n_emitters++;
+    if (gx_over && W32(me, 36) && W32(me, 56) && dt < 50) { n_emitters_saved++; return 0; }          /* too much work: every 2nd picture */
     if (ob && W32(me, 36) && W32(me, 56) && dt < 140) { u32 mesh = W32(ob, 168), set = mesh ? W32(mesh, 52) : 0; if (set && particles_unseen(set)) { n_emitters_saved++; return 0; } }
     return node_call(me, time, h_emitter);
 }
 void emitter_hook(void) { u32 *t = (u32 *)(0x704fc0 + D); h_emitter = *t; if (h_emitter == hot_addr(0x22ec10) || h_emitter == 0x22ec10 + D) *t = (u32)n_emitter; else say("emitters: other table than expected, left as it is\n"); }
 /* 2d36d8(task, time): the camera. The original moves it twice in every step of the logic, each time by 0.02 s, so four times in a picture. Here once by 0.04 s:
-   the constant is changed in the code of 145110 (camera_step), whose smoothing takes it as a parameter. */
-static u32 h_camera;
-u32 n_camera(u32 task, u32 time) { u32 cam = G32(0x5b6fc4); if (cam) node_call(cam, time, h_camera); return G32(0x71fec8); }
+   the constant is changed in the code of 145110 (camera_step), whose smoothing takes it as a parameter. Of two steps due in one picture only the last one moves the
+   camera, by the time of both: nobody sees the one between. cam2.txt: every step. */
+static u32 h_camera; static float cam_dt; int cam_all; u32 n_cam, n_cam_saved;
+u32 n_camera(u32 task, u32 time) {
+    u32 cam = G32(0x5b6fc4), next = G32(0x71fec8); static float owed; n_cam++; if (!cam) { owed = 0; return next; }
+    owed += 0.04f; if (!cam_all && owed < 0.15f && (s32)next > 0 && time + next <= sched_now) { n_cam_saved++; return next; }
+    cam_dt = owed; owed = 0; node_call(cam, time, h_camera); return next;
+}
 int camera_step(void) {
     u32 *p = (u32 *)(0x145110 + D), at[2] = {0x48 / 4, 0x3a0 / 4}; h_camera = hot_addr(0x145110);
     for (int i = 0; i < 2; i++) if (p[at[i]] != 0x3c013ca3 || p[at[i] + 1] != 0x3421d70b) return 0;      /* lui at / ori at: 0.02f */
-    for (int i = 0; i < 2; i++) { p[at[i]] = 0x3c013d23; p[at[i] + 1] = 0x3421d70a; } return 1;
+    u32 v = (u32)&cam_dt; for (int i = 0; i < 2; i++) { p[at[i]] = 0x3c010000 | ((v + 0x8000) >> 16); p[at[i] + 1] = 0x8c210000 | (v & 0xffff); } return 1;       /* lui at / lw at: cam_dt */
 }
 
 #define S16(a, o) (*(s16 *)((a) + (o)))
@@ -564,6 +570,8 @@ u32 n_inner(u32 vis, u32 node) {                                                
 /* 4339b8(visitor, list, node): one entry (matrix, lights, material, depth) into a list of things to draw. The rare cases (a new set of lights, a
    vector or block that has to grow) stay with the original, before anything was changed. */
 u32 n_queued, n_queue_slow;
+/* room for an entry: blocks {next, begin, end, free} in a chain. The first one stays the first when it is full, so it must not be asked whether something was added: n_queued tells. */
+static inline u32 entry_new(u32 s) { for (u32 b = W32(s, 244); b; b = W32(b, 0)) { u32 q = W32(b, 12); if (16 < W32(b, 8) - q) { W32(b, 12) = q + 16; return q; } } return node_call(s + 240, 16, h_record); }
 static void enqueue(u32 s, u32 id, u32 node) {
     u32 l = W32(s, 292) + id * 16, mode = W32(l, 12); if (mode == 3) return; n_queued++;
     int fresh = W32(s, 48) != W32(s, 52), room = !fresh || (W32(s, 208) != 512 && W32(s, 252) != W32(s, 256));
@@ -573,7 +581,7 @@ static void enqueue(u32 s, u32 id, u32 node) {
         u32 i = W32(s, 208); m = *(u32 *)W32(s, 204) + i * 112; W32(s, 208) = i + 1; memcpy((void *)(m + 32), (void *)W32(s, 56), 64); *(u16 *)(m + 96) = in; W32(s, 60) = m;
         u32 e = W32(s, 252); *(u32 *)e = m; W32(s, 252) = e + 4; W32(s, 52) = W32(s, 48);
     } else if (m) *(u16 *)(m + 96) |= in;
-    u32 b = W32(s, 244), r; if (b && 16 < W32(b, 8) - W32(b, 12)) { r = W32(b, 12); W32(b, 12) = r + 16; } else r = node_call(s + 240, 16, h_record);
+    u32 r = entry_new(s);
     if (!mode) W32(r, 8) = 0; else if (mode < 3) { const float *a = (float *)W32(s, 56), *c = (float *)(node + 20); *(float *)(r + 8) = c[0] * a[2] + c[1] * a[6] + c[2] * a[10] + a[14]; }
     W32(r, 12) = ((W32(s, 252) - W32(s, 248)) / 4 - 1 & 0xffff) | (*(u16 *)(s + 288) & 0x1ff) << 16 | (W32(s, 272) & 63) << 25 | (W32(r, 12) & 0x80000000); W32(r, 4) = node; W32(r, 0) = W32(s, 236);
     u32 e = W32(l, 4); *(u32 *)e = r; W32(l, 4) = e + 4;
@@ -590,39 +598,45 @@ u32 n_collect(u32 vis, u32 node) {                                              
 /* 436ba0 and 42e180(visitor, root): a visitor goes through one of the 61 parts of a picture (world, sky, displays, menus that are not shown): the first
    looks what is in view, the second computes the spheres before that. nohud.txt with the number of a picture: from there on only the first 16 parts, to measure what the displays cost. */
 /* What a part has put into the lists of things to draw is noted after a visit (Item, its matrices), so that it can be put there again without a visit. */
-typedef struct { u32 list, state, shape, depth, top, view, m, vt, geo, mat, gvt, mvt; } Item;
-typedef struct { u32 n, nm, ok, still, visits, moved, other, us, why[8]; Item it[48]; u32 mask[48]; float m[48][16]; } Part;
+typedef struct { u32 list, state, shape, depth, top, view, m, vt, geo, mat, gvt, mvt, proj; } Item;
+typedef struct { u32 n, nm, ok, still, seen, visits, moved, other, us, why[8]; Item it[48]; u32 mask[48], np; float m[48][16], proj[3][16]; } Part;
 #define NPART 48
-extern u32 n_part_rests, n_part_lost; static u32 ground_pic;
+extern u32 n_part_rests, n_part_lost, n_part_first; static u32 ground_pic;
 #define FIRST_PART 16
-static Part *parts; static u32 part_len[160], len_pic, len_block, len_at;      /* length of the 141 lists; right as long as no entry has been made since */
+static Part *parts; static u32 part_len[160], len_pic, len_n;      /* length of the 141 lists; right as long as no entry has been made since */
 static u32 lists_of(u32 s) { u32 n = (W32(s, 296) - W32(s, 292)) / 16; return n <= 160 ? n : 0; }
 static void part_note(u32 s, Part *p) {
-    static Item it[48]; static float m[48][16]; static u32 mask[48]; u32 n = 0, nm = 0, seen[48], lists = lists_of(s), same; if (!lists) { p->ok = p->still = 0; return; }
+    static Item it[48]; static float m[48][16]; static u32 mask[48]; const u32 *pj = (u32 *)W32(s, 260); u32 n = 0, nm = 0, np = 0, pi[3], seen[48], lists = lists_of(s), same; if (!lists) { p->ok = p->still = 0; return; }
     for (u32 id = 0; id < lists; id++) {
         u32 l = W32(s, 292) + id * 16, e = W32(l, 4); for (u32 q = W32(l, 0) + part_len[id]; q < e; q += 4) {
             u32 r = *(u32 *)q, x = W32(r, 12), k = 0; if (n == 48) { p->ok = p->still = 0; len_pic = 0; return; } while (k < nm && seen[k] != (x & 0xffff)) k++;
             if (k == nm) { if (nm == 48) { p->ok = p->still = 0; return; } seen[nm++] = x & 0xffff; u32 a = ((u32 *)W32(s, 248))[x & 0xffff]; memcpy(m[k], (void *)(a + 32), 64); mask[k] = *(u16 *)(a + 96); }
-            u32 shape = W32(r, 4), g = W32(shape, 52), a = W32(shape, 56);
-            it[n++] = (Item){id, W32(r, 0), shape, W32(l, 12) ? W32(r, 8) : 0 /* lists that are not sorted leave it as it was */, x & 0xfe000000, ((u32 *)W32(s, 276))[x >> 16 & 0x1ff], k, W32(shape, 0), g, a, g ? W32(g, 0) : 0, a ? W32(a, 0) : 0};
+            u32 shape = W32(r, 4), g = W32(shape, 52), a = W32(shape, 56), i = x >> 25 & 63, j = 0; while (j < np && pi[j] != i) j++;
+            if (j == np) { if (np == 3 || i >= (W32(s, 264) - W32(s, 260)) / 4) { p->ok = p->still = 0; return; } pi[np++] = i; memcpy(p->proj[j], (void *)(pj[i] + 32), 64); }
+            it[n++] = (Item){id, W32(r, 0), shape, W32(l, 12) ? W32(r, 8) : 0 /* lists that are not sorted leave it as it was */, x & 0x80000000, ((u32 *)W32(s, 276))[x >> 16 & 0x1ff], k, W32(shape, 0), g, a, g ? W32(g, 0) : 0, a ? W32(a, 0) : 0, j};
         } part_len[id] = e - W32(l, 0); }
     same = p->ok && n == p->n && nm == p->nm && !memcmp(it, p->it, n * sizeof *it); p->visits++; p->still++;
     if (!same) { u32 w = 0; if (n != p->n) w = 0; else for (u32 i = 0; i < n && !w; i++) { const Item *a = it + i, *b = p->it + i; w = a->list != b->list ? 1 : a->shape != b->shape ? 2 : a->state != b->state ? 3 : a->depth != b->depth ? 4 : a->geo != b->geo ? 5 : a->mat != b->mat ? 6 : a->m != b->m || a->view != b->view || a->top != b->top ? 7 : 0; } p->why[w]++; }
     if (!same) { p->other++; p->still = 0; } else if (memcmp(m, p->m, nm * 64)) { p->moved++; p->still = 0; }
-    memcpy(p->it, it, n * sizeof *it); memcpy(p->m, m, nm * 64); memcpy(p->mask, mask, nm * 4); p->n = n; p->nm = nm; p->ok = 1;
+    memcpy(p->it, it, n * sizeof *it); memcpy(p->m, m, nm * 64); memcpy(p->mask, mask, nm * 4); p->n = n; p->nm = nm; p->np = np; p->ok = 1;
 }
 void parts_report(void) {
-    extern void say(const char *, ...); if (!parts) return; say("parts: %u rested, %u changed meanwhile (shapes, matrices, us; of 100 visits: moved, other shapes):", (unsigned)n_part_rests, (unsigned)n_part_lost); n_part_rests = n_part_lost = 0;
+    extern void say(const char *, ...); if (!parts) return; say("parts: %u rested, %u visited for the projection, %u changed meanwhile (shapes, matrices, us; of 100 visits: moved, other shapes):", (unsigned)n_part_rests, (unsigned)n_part_first, (unsigned)n_part_lost); n_part_first = n_part_rests = n_part_lost = 0;
     for (int i = 0, k = 0; i < NPART; i++) { Part *p = parts + i; if (p->visits && (p->n || !p->ok || p->other)) { say("%s %d:%u visits,%u,%u,%u;%u,%u%s", k++ % 3 ? "" : "\n  PART", i + FIRST_PART, (unsigned)p->visits, (unsigned)p->n, (unsigned)p->nm, (unsigned)(p->us / p->visits), (unsigned)(p->moved * 100 / p->visits), (unsigned)(p->other * 100 / p->visits), p->ok ? "" : "!");
         if (p->other) { say(" ("); for (int j = 0; j < 8; j++) say("%s%u", j ? " " : "", (unsigned)p->why[j]); say(")"); } } p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } say("\n");
 }
 /* A part whose last visits all gave the same is visited in every 4th picture only; in between its entries are made from the notes. The shapes are looked at first:
-   the game may have freed them (then their table of functions is another one). slow.txt with 436ba0: no rests. */
-u32 n_part_rests, n_part_lost, part_now; static u32 ground_pic;          /* the last picture with a landscape (part 4): only a match has rests, not the menus */
-static inline int part_rests(u32 i) { return parts && i < NPART && pic_no - ground_pic <= 1 && parts[i].ok && parts[i].still >= 2 && ((pic_no + i) & 3); }
+   the game may have freed them (then their table of functions is another one). slow.txt with 436ba0: no rests.
+   Too much work (gx_over): those that change are visited in every 2nd picture. */
+u32 n_part_rests, n_part_lost, n_part_first, part_now; static u32 ground_pic;          /* the last picture with a landscape (part 4): only a match has rests, not the menus */
+static u32 half_not;                                         /* parts that never go at half rate, a bit each */
+static inline int part_rests(u32 i) { return parts && i < NPART && pic_no - ground_pic <= 1 && parts[i].ok && (parts[i].still >= 2 ? (pic_no + i) & 3 : gx_over && !(half_not >> i & 1) && parts[i].seen == pic_no - 1); }
 int part_waits(u32 i) { return part_rests(i); }
+/* The number of an entry's projection is given anew in every picture, in the order of the visits: the notes hold the matrix, its number is looked for. -1: it is not known in this
+   picture yet, a visit makes it known (before that was seen, resting displays were drawn with a wrong projection and flickered). */
 static int part_again(u32 s, Part *p) {
-    if (!p->n) return 1; u32 lists = lists_of(s), nv = (W32(s, 280) - W32(s, 276)) / 4, view[4], idx[4], k = 0;
+    if (!p->n) return 1; u32 pn[3]; { const u32 *q = (u32 *)W32(s, 260); u32 c = (W32(s, 264) - W32(s, 260)) / 4; for (u32 i = 0; i < p->np; i++) { u32 j = 0; while (j < c && memcmp((void *)(q[j] + 32), p->proj[i], 64)) j++; if (j == c || j > 63) return -1; pn[i] = j; } }
+    u32 lists = lists_of(s), nv = (W32(s, 280) - W32(s, 276)) / 4, view[4], idx[4], k = 0;
     if (W32(s, 208) + p->nm > 512 || (W32(s, 256) - W32(s, 252)) / 4 < p->nm || !W32(s, 204)) return 0;
     for (u32 i = 0, run = 0; i < p->n; i++) {
         const Item *t = p->it + i; if (t->list >= lists || W32(t->shape, 0) != t->vt || W32(t->shape, 52) != t->geo || W32(t->shape, 56) != t->mat || (t->geo && W32(t->geo, 0) != t->gvt) || (t->mat && W32(t->mat, 0) != t->mvt)) return 0;
@@ -634,8 +648,8 @@ static int part_again(u32 s, Part *p) {
     }
     W32(s, 52) = ~0u;                                          /* whoever comes next has to bring a matrix along */
     for (u32 i = 0; i < p->n; i++) {
-        const Item *t = p->it + i; u32 b = W32(s, 244), q, v = 0; if (b && 16 < W32(b, 8) - W32(b, 12)) { q = W32(b, 12); W32(b, 12) = q + 16; } else q = node_call(s + 240, 16, h_record); while (view[v] != t->view) v++;
-        W32(q, 0) = t->state; W32(q, 4) = t->shape; W32(q, 8) = t->depth; W32(q, 12) = t->top | idx[v] << 16 | (base + t->m); u32 l = W32(s, 292) + t->list * 16, e = W32(l, 4); *(u32 *)e = q; W32(l, 4) = e + 4;
+        const Item *t = p->it + i; u32 q = entry_new(s), v = 0; while (view[v] != t->view) v++;
+        W32(q, 0) = t->state; W32(q, 4) = t->shape; W32(q, 8) = t->depth; W32(q, 12) = t->top | pn[t->proj] << 25 | idx[v] << 16 | (base + t->m); u32 l = W32(s, 292) + t->list * 16, e = W32(l, 4); *(u32 *)e = q; W32(l, 4) = e + 4;
     }
     return 1;
 }
@@ -648,13 +662,13 @@ u32 n_scene(u32 s, u32 root) {
 u32 n_balls(u32 s, u32 root) { if (part_rests(part_of(root) - FIRST_PART)) return 0; return n_scene(s, root); }                /* 42e180 */
 u32 n_view(u32 s, u32 root) {                                  /* 436ba0 */
     u32 part = part_of(root); if (part < 16 && tiny_part[part] > 0 && ground_pic + 2 > pic_no) { float px = tiny_px; tiny_px = tiny_part[part]; tiny_part[part] = 0; u32 r = n_view(s, root); tiny_part[part] = tiny_px; tiny_px = px; return r; }
-    if (part == 4) { u32 b = W32(s, 244), at = b ? W32(b, 12) : 0, r = n_scene(s, root); if (W32(s, 244) != b || (b && W32(b, 12) != at)) { static int first; if (!first++ && parts) for (int i = 0; i < NPART; i++) { Part *p = parts + i; p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } ground_pic = pic_no; } return r; }
+    if (part == 4) { u32 at = n_queued, r = n_scene(s, root); if (n_queued != at) { static int first; if (!first++ && parts) for (int i = 0; i < NPART; i++) { Part *p = parts + i; p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } ground_pic = pic_no; } return r; }
     if (part < FIRST_PART || part >= FIRST_PART + NPART) return n_scene(s, root);
     if (!parts) { extern void *gx_memory(u32); parts = gx_memory(NPART * sizeof *parts); if (!parts) return n_scene(s, root); memset(parts, 0, NPART * sizeof *parts); } Part *p = parts + part - FIRST_PART;
-    if (part_rests(part - FIRST_PART)) { if (part_again(s, p)) { n_part_rests++; len_pic = 0; return 0; } n_part_lost++; p->still = 0; }
-    u32 lists = lists_of(s), b = W32(s, 244), t = sceKernelGetSystemTimeLow(); if (len_pic != pic_no || len_block != b || (b && len_at != W32(b, 12))) for (u32 i = 0; i < lists; i++) { u32 l = W32(s, 292) + i * 16; part_len[i] = W32(l, 4) - W32(l, 0); }
-    u32 at = b ? W32(b, 12) : 0;
-    part_now = part - FIRST_PART + 1; u32 r = n_scene(s, root); part_now = 0; p->us += sceKernelGetSystemTimeLow() - t; if (W32(s, 244) != b || (b && W32(b, 12) != at)) { part_note(s, p); b = W32(s, 244); } else { if (p->n || !p->ok) p->still = 0; else p->still++; p->n = p->nm = 0; p->ok = 1; p->visits++; } len_pic = p->ok ? pic_no : 0; len_block = b; len_at = b ? W32(b, 12) : 0; return r;
+    if (part_rests(part - FIRST_PART)) { int k = part_again(s, p); if (k > 0) { n_part_rests++; len_pic = 0; return 0; } if (k < 0) n_part_first++; else { n_part_lost++; p->still = 0; } }
+    u32 lists = lists_of(s), t = sceKernelGetSystemTimeLow(); if (len_pic != pic_no || len_n != n_queued) for (u32 i = 0; i < lists; i++) { u32 l = W32(s, 292) + i * 16; part_len[i] = W32(l, 4) - W32(l, 0); }
+    u32 at = n_queued; p->seen = pic_no;
+    part_now = part - FIRST_PART + 1; u32 r = n_scene(s, root); part_now = 0; p->us += sceKernelGetSystemTimeLow() - t; if (n_queued != at) part_note(s, p); else { if (p->n || !p->ok) p->still = 0; else p->still++; p->n = p->nm = 0; p->ok = 1; p->visits++; } len_pic = p->ok ? pic_no : 0; len_n = n_queued; return r;
 }
 
 /* 473dd0(owner, index, &value, &key): entry number index of a map. The original walks there from the first one every time and is asked for all
