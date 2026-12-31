@@ -15,6 +15,7 @@ u32 pad_read(Frame *f, Ctx *c) {                               /* scePadRead(por
     static const struct { u32 psp, ps2; } map[] = {{PSP_CTRL_SELECT, 1}, {PSP_CTRL_START, 8}, {PSP_CTRL_UP, 0x10}, {PSP_CTRL_RIGHT, 0x20}, {PSP_CTRL_DOWN, 0x40}, {PSP_CTRL_LEFT, 0x80}, {PSP_CTRL_LTRIGGER, 0x400}, {PSP_CTRL_RTRIGGER, 0x800}, {PSP_CTRL_TRIANGLE, 0x1000}, {PSP_CTRL_CIRCLE, 0x2000}, {PSP_CTRL_CROSS, 0x4000}, {PSP_CTRL_SQUARE, 0x8000}};
     for (unsigned i = 0; i < sizeof map / sizeof *map; i++) if (p & map[i].psp) m |= map[i].ps2;
     u32 t = gx_pictures(); for (int i = 0; i < nkeys; i++) if (t >= keys[i].at && t < keys[i].at + keys[i].n) { m |= keys[i].mask; lx = keys[i].lx; ly = keys[i].ly; }
+    { extern int osk_buttons(void); int k = osk_buttons(); if (k >= 0) { m = k; lx = ly = 128; } }
     { static u32 last, n; n++; if (m != last) { say("pad object reads %u, buttons %x in picture %u, ra %06x\n", (unsigned)n, (unsigned)m, (unsigned)t, (unsigned)(f->r[31] - D)); last = m; } }
     b[0] = 0; b[1] = 0x79; b[2] = ~m; b[3] = ~m >> 8; b[4] = rx; b[5] = ry; b[6] = lx; b[7] = ly; static const u16 pr[12] = {0x20, 0x80, 0x10, 0x40, 0x1000, 0x2000, 0x4000, 0x8000, 0x400, 0x800, 0x100, 0x200}; for (int i = 8; i < 32; i++) b[i] = i < 20 && (m & pr[i - 8]) ? 255 : 0; return 32;
 }

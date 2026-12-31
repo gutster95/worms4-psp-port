@@ -361,6 +361,7 @@ void hooks_install(void) {
             {0x0543bc0, mc_flush}, {0x05439d0, mc_format}, {0x05433e0, mc_sync} };
         if (!strstr(left, "nocard")) for (unsigned i = 0; i < sizeof mc / sizeof *mc; i++) { u32 *t = (u32 *)(mc[i].a + D); t[0] = 2u << 26 | ((u32)mc[i].to >> 2 & 0x3ffffff); t[1] = 0; }
     }
+    { extern int osk_hook(void); if (!osk_hook()) say("keyboard: other code than expected, the game keeps its own\n"); }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "walk")) { extern int walk_hook(void); if (!walk_hook()) say("walk map: other code than expected, left as it is\n"); }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "22ec10")) { extern void emitter_hook(void); emitter_hook(); }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "4f4bf0")) {      /* malloc: only the search in its middle is replaced */

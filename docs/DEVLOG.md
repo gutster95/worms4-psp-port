@@ -223,3 +223,12 @@
   to 17 MB for it (0.57 MB stay free on the heaviest maps). The volatile memory now serves the walk map while loading and the profiler `samp`.
 * PSP: loaded 130 to 260 ms, saved the first time 950 ms, over an old one 460 ms, no gap in the sound; loaded again after a restart. Heaviest maps with it: StormTheCastle 36.3 ms, ReSubmission 34.7 ms.
 * Open: the menus still speak of memory cards and slots, slot 2 is always empty; the savegame has to be loaded by hand after the start, as on the PS2.
+
+## The PSP's keyboard for text fields
+
+The game opens its own on-screen keyboard for names and numbers (functions 351528 to 354898). `osk.c` patches two calls in it: when its window is ready the PSP's keyboard utility comes up
+between two pictures, with the last picture behind it and the old name filled in; afterwards the game sees circle (take the text) or triangle (leave it) and goes its own way. Limits are the
+game's: number of characters, width in its font, largest number, only characters that are on its own keyboard. `nokeyboard.txt` brings the PS2 keyboard back. The dialog's states are those
+of the other utilities (2 = visible), not the ones named in `psputility_osk.h`. Tested in PPSSPP (a worm renamed); on the PSP and leaving with cancel still to be tested.
+
+The sampling profiler must not write to the volatile memory at 0x08400000 without the lock: the PSP froze. It allocates 24 s of samples again.
