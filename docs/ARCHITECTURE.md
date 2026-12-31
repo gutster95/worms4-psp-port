@@ -68,11 +68,16 @@ long picture (an explosion, a crater) uses up the stock and is not seen. Price: 
 ### Too much work
 `gx_over` is set above 30.5 ms of work on average and cleared below 26 ms (`load.txt`: 0 never, 1 always). Then these get fewer turns: particle emitters, displays that change, the light on
 the land after an explosion, the computer player's walk map, the shapes of the land around craters. Above 34 ms (`gx_over` 2) craters wait longer still.
-The size below which scenery (part 4) is not drawn grows slowly above 29.5 ms, to twice, on level 2 to 2.4 times (`tiny_grow`: 16 -> 32 or 38 pixels), and shrinks again below 26. World objects (part 8)
-keep their 10 pixels: with them crates, the worms' hats and battlements vanished. The computer player plans in the time the last picture had left (1 to 7 ms).
+Nothing disappears because of the load: land, objects and worms are cover and targets. The land has no lower limit at all, things go below a radius of 2 pixels (`tiny_px`), the parts of a figure
+and splinters smaller than a quarter of a worm below 5 (`part_px`). The computer player plans in the time the last picture had left (1 to 7 ms).
 
 In the picture of a cut of the camera no part rests (`look_for_cut`), its notes hold matrices of the old view. The table of strips (`strips`) is only tidied between two pictures (`geo_pack`):
 records of the current one point into it.
+
+### The land as a table
+`land_pick` / `land_draw` in `gfx.c`: the blocks of the land (700 to 850 in about three lists) are kept as a table with sphere, material and strips, sorted by scale, light and material. The queue of things to draw gets one entry
+for each list, the draws come from the table as `R_RUN` records; the Media Engine tests each strip against the view as always. An 8th of the blocks is compared with the game in every picture, all of them when a
+crater has made new shapes (`n_surface` sets `land_fresh`). New or changed blocks go the long way (`n_shape`), so does each one every 32nd picture. `geo_pack` makes the table start again. `noland.txt`: off.
 
 ### Savegames, keyboard
 `save.c` stands in for Sony's memory card library: one card in memory with one file, kept as a PSP savegame through the utility. `osk.c` patches two calls of the game's keyboard and brings up the PSP's.

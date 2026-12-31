@@ -506,11 +506,75 @@ static int run_add(u32 shape, const u32 *tbl, u32 h_mat, u32 h_geo, u32 h_quad) 
     if (run_n && (run_n == NRUN || run_lit != k->pad || (run_geo != k && memcmp(run_geo->scale, k->scale, 12)))) run_end(); run_geo = k; run_lit = k->pad;
     u32 *e = run[run_n++]; e[0] = mats[h].list; e[1] = (u32)(strips + k->first); e[2] = k->count; run_strips += k->count; state = st; return 1;
 }
+/* The land as a table. Its up to 1000 blocks have one matrix and hardly ever change, but each went the whole way in every picture: view, queue, shape, record, about 12 us.
+   Now the queue gets one entry for each list of blocks (mark; a map has about three lists); n_direct writes the runs from the table, in the order of scale, light and material. The Media Engine does the rest.
+   An 8th of the blocks is compared with the game in every picture, all of them after a crater (land_fresh). A block goes the long way (n_shape) when it is new or changed, and each
+   32nd picture like every other shape. noland.txt: off. */
+#define NLAND 1280
+#define NLISTS 8
+void *gx_memory(u32 n);
+typedef struct { float c[4]; u32 b, strip, made, order; u16 n, gi, mat; u8 lit, ok; } LandItem;
+typedef struct { u32 list, first, n, n_in, mark; int sort; } LandList;
+static struct { u32 packs, nl, left, used; LandList l[NLISTS]; u16 nm, ns; u32 q[NLAND]; u16 ord[NLAND], in[NLAND]; LandItem it[NLAND]; struct { u32 a, lit, pic, list; } m[64]; float s[256][3]; } *land;
+u32 land_fresh, n_land_slow, n_land_pics;
+static int land_same(const LandItem *k) {                      /* are the block, its material and its geometry still those of the table? */
+    const u32 *w = (const u32 *)W32(k->b, 52); const Geo *g = geos + k->gi; if (!w || g->key[0] != (u32)w || W32(k->b, 56) != land->m[k->mat].a) return 0;
+    return !((w[16] ^ g->key[1]) | (w[17] ^ g->key[2]) | (w[18] ^ g->key[3]) | (w[19] ^ g->key[4]) | (w[20] ^ g->key[5]) | (w[21] ^ g->key[6]) | (g->key[7] != ~0u && w[23] != g->key[7]) | !g->count | (g->lit ^ land->m[k->mat].lit));
+}
+static void land_learn(LandList *l, LandItem *k, const u32 *tbl, u32 h_mat, u32 h_geo, u32 h_quad) {
+    u32 a = W32(k->b, 56), g = W32(k->b, 52), i, m = 0, s = 0; k->ok = 0; if (!a || !g || tbl[*(u16 *)(a + 6)] != h_mat || !(B8(g, 11) & 1)) return;
+    u32 hg = tbl[*(u16 *)(g + 6)]; if (hg != h_geo && (hg != h_quad || quads_off)) return; const u32 *st = (const u32 *)(a + 128); u32 lit = (st[6] & 2) | alpha_used(st);
+    i = (g >> 4 ^ g >> 12) & (NGEO - 1); const Geo *e = 0; for (int t = 0; t < 4; t++, i = (i + 1) & (NGEO - 1)) if (geos[i].key[0] == g && geos[i].lit == lit) { e = geos + i; break; }
+    if (!e || !e->count || frame_no - e->made > 32 || DOME(e->scale[0], e->scale[1], e->scale[2], st)) return;
+    while (m < land->nm && land->m[m].a != a) m++; if (m == 64) return; if (m == land->nm) land->nm++, land->m[m].a = a, land->m[m].pic = 0; land->m[m].lit = lit;
+    while (s < land->ns && memcmp(land->s[s], e->scale, 12)) s++; if (s == 256) return; if (s == land->ns) memcpy(land->s[land->ns++], e->scale, 12);
+    k->strip = (u32)(strips + e->first); k->n = e->count; k->gi = i; k->made = e->made; k->mat = m; k->lit = e->pad; k->ok = 1; u32 o = (u32)k->lit << 24 | s << 8 | m; if (o != k->order) k->order = o, l->sort = 1;
+    k->ok = land_same(k);
+}
+/* visitor, list of blocks, their matrix as sphere and three axes: which are in view? 0: no table, the way without it. Else the block that stands for all (1: none in view) */
+u32 land_pick(u32 s, u32 list, const float *m, float k) {
+    static int state; if (!state) { SceUID o = sceIoOpen("noland.txt", PSP_O_RDONLY, 0); state = 1; if (o >= 0) { sceIoClose(o); state = -1; } }
+    u32 n = W32(list, 24); const u32 *q = (const u32 *)(list + 64); if (state < 0 || run_off || !geos || n < 32 || n > NLAND) return 0;
+    if (!land) { if (!(land = gx_memory(sizeof *land))) { state = -1; say("no memory for the table of the land\n"); return 0; } memset(land, 0, sizeof *land); say("table of the land: %u bytes, %u blocks\n", (unsigned)sizeof *land, (unsigned)n); }
+    static u32 seen; if (seen != frame_no) { seen = frame_no; land->left = 0; for (u32 i = 0; i < land->nl; i++) land->l[i].n_in = 0; if (land_fresh) land_fresh--; }
+    LandList *l = land->l, *le = l + land->nl; while (l < le && l->list != list) l++;
+    if (land->packs != n_packs || land->nm > 60 || land->ns > 250 || (l < le && l->n != n) || (l == le && (land->nl == NLISTS || land->used + n > NLAND))) {        /* start again; what is already picked for this picture stays with the old way: only before the first list */
+        if (land->left) return 0; land->packs = n_packs; land->nl = land->nm = land->ns = land->used = 0; l = le = land->l; if (n > NLAND) return 0; }
+    u32 *lq = land->q + l->first, f;
+    if (l == le) { l->list = list; l->first = land->used; l->n = n; l->sort = 1; l->n_in = 0; land->used += n; land->nl++; lq = land->q + l->first; for (u32 i = 0; i < n; i++) lq[i] = 0, land->ord[l->first + i] = l->first + i; } f = l->first;
+    if (memcmp(lq, q, n * 4)) for (u32 i = 0; i < n; i++) if (lq[i] != q[i]) { LandItem *e = land->it + f + i; memset(e, 0, sizeof *e); lq[i] = e->b = q[i]; memcpy(e->c, (void *)(q[i] + 20), 16); }
+    int all = land_fresh != 0; for (u32 i = all ? 0 : frame_no & 7; i < n; i += all ? 1 : 8) { LandItem *e = land->it + f + i; memcpy(e->c, (void *)(e->b + 20), 16); if (e->ok && !land_same(e)) e->ok = 0; }
+    if (l->sort) { l->sort = 0; u16 *ord = land->ord + f; for (u32 gap = n / 2; gap; gap /= 2) for (u32 i = gap; i < n; i++) { u16 x = ord[i]; u32 o = land->it[x].order, j = i; for (; j >= gap && land->it[ord[j - gap]].order > o; j -= gap) ord[j] = ord[j - gap]; ord[j] = x; } }
+    const float *p = (const float *)s; const float m0 = m[0] * p[18], m4 = m[4] * p[18], m8 = m[8] * p[18], m12 = m[12] * p[18], m1 = m[1] * p[27], m5 = m[5] * p[27], m9 = m[9] * p[27], m13 = m[13] * p[27], m2 = m[2], m6 = m[6], m10 = m[10], m14 = m[14], p20 = p[20], p28 = p[28], p37 = p[37], p41 = p[41];
+    u32 in = 0; for (u32 i = 0; i < n; i++) {
+        u32 x = land->ord[f + i]; const LandItem *e = land->it + x; const float *c = e->c; float r = c[3] * k;
+        if (r >= 0) { float z = c[0] * m2 + c[1] * m6 + c[2] * m10 + m14, a = p20 * z; if (p37 - z <= -r || z + p41 <= -r) continue; float h = c[0] * m0 + c[1] * m4 + c[2] * m8 + m12; if (a - h <= -r || a + h <= -r) continue;
+            a = p28 * z; h = c[0] * m1 + c[1] * m5 + c[2] * m9 + m13; if (a - h <= -r || a + h <= -r) continue; }
+        land->in[f + in++] = x;
+    }
+    l->n_in = in; n_land_pics++; if (!in) return 1; land->left++; return l->mark = land->it[land->in[f]].b;
+}
+static u32 land_draw(LandList *l, u32 vis, const u32 *tbl, u32 h_mat, u32 h_geo, u32 h_quad) {
+    static u16 slow[NLAND]; u32 ns = 0, last = ~0u, r = 0;
+    for (u32 i = 0; i < l->n_in; i++) {
+        LandItem *k = land->it + land->in[l->first + i]; if (!k->ok || frame_no - k->made > 32 || !((frame_no + k->gi) & 31)) { slow[ns++] = land->in[l->first + i]; continue; }
+        u32 m = k->mat; if (land->m[m].pic != frame_no + 1) {
+            land->m[m].pic = frame_no + 1; land->m[m].list = 0; u32 a = land->m[m].a, tl = W32(a, 32), tx = tl && W32(tl, 24) ? W32(tl, 64) : 0; const u32 *st = (const u32 *)(a + 128);
+            if (tbl[*(u16 *)(a + 6)] == h_mat && tl && *(s16 *)(a + 228) == *(u16 *)(W32(a, 28) + 28) && !(tx && W32(tx, 20)) && ((st[6] & 2) | alpha_used(st)) == land->m[m].lit) { if (tx) W32(a, 220) = 147; land->m[m].list = state_of(st); same_matrix = 0; }
+        }
+        if (!land->m[m].list) { slow[ns++] = land->in[l->first + i]; continue; }
+        if (k->order >> 8 != last || run_n == NRUN) { run_end(); run_geo = geos + k->gi; run_lit = k->lit; last = k->order >> 8; }
+        u32 *e = run[run_n++]; e[0] = land->m[m].list; e[1] = k->strip; e[2] = k->n; run_strips += k->n;
+    }
+    run_end(); l->n_in = 0; land->left--; n_land_slow += ns;
+    for (u32 i = 0; i < ns; i++) { LandItem *k = land->it + slow[i]; r = node_call(vis, k->b, tbl[*(u16 *)(k->b + 6)]); if ((s32)r < 0) break; land_learn(l, k, tbl, h_mat, h_geo, h_quad); }
+    return r;
+}
 u32 n_direct(u32 vis, u32 node) {
     static u32 h_shape, h_mat, h_geo, h_quad; if (!h_geo) { h_shape = hot_addr(0x3cabc0); h_mat = hot_addr(0x3cddb0); h_quad = hot_addr(0x3ccf10); h_geo = hot_addr(0x3cd0d8); }
     u32 s = vis ? vis - 4 : 0, list = W32(node, 20), n = W32(list, 24), r = 0, use = !run_off && geos && in_frame && !W32(s, 132); const u32 *q = (const u32 *)(list + 64), *tbl = *(u32 **)(vis + 24); B8(s, 164) = 1;
     for (u32 i = 0; i < n; i++) {
-        u32 c = q[i], h = tbl[*(u16 *)(c + 6)]; if (h == h_shape && use && run_add(c, tbl, h_mat, h_geo, h_quad)) continue;
+        u32 c = q[i], h = tbl[*(u16 *)(c + 6)]; if (land && land->left) { LandList *l = land->l, *le = l + land->nl; while (l < le && !(l->n_in && l->mark == c)) l++; if (l < le) { run_end(); r = land_draw(l, vis, tbl, h_mat, h_geo, h_quad); if ((s32)r < 0) break; continue; } } if (h == h_shape && use && run_add(c, tbl, h_mat, h_geo, h_quad)) continue;
         n_run_not += h == h_shape; run_end();
 #ifdef DRAWTIME
         u32 t0 = sceKernelGetSystemTimeLow(), d0 = n_draw, sm = B8(c, 7) || 1 ? W32(c, 56) : 0, sg = W32(c, 52), x = h == h_shape && sm ? tbl[*(u16 *)(sm + 6)] : 0, y = h == h_shape && sg ? tbl[*(u16 *)(sg + 6)] : 0;
@@ -743,7 +807,7 @@ static void present(void *fb) {
 #ifdef VERTLOG
 unsigned vl_pic;
 #endif
-extern float tiny_grow; u32 n_over, busy_us; int gx_over;          /* gx_over: 1 too much work, 2 far too much (explosions) */
+u32 n_over, busy_us; int gx_over;          /* gx_over: 1 too much work, 2 far too much (explosions) */
 void gx_end(Frame *f, Ctx *c) {
     extern volatile int wd_stop; extern void report_hang(void);
     { extern volatile int exit_asked; if (exit_asked) { exit_asked = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending: PS button\n"); sceDisplayWaitVblankStart(); finish(); } }
@@ -760,9 +824,8 @@ void gx_end(Frame *f, Ctx *c) {
     {   /* too much work for 30 pictures a second? Then particles and changing displays go at half rate (fast.c). load.txt: 0 never, 1 always */
         static int fix = -2; static u32 load; if (fix == -2) { fix = -1; extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/load.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); fix = t == '1'; } }
         u32 w = hist[frame_no & 63].busy; if (w > 60000) w = 60000; busy_us = w; load += (s32)(w - load) / 8; if (load > 30500) gx_over = 1; else if (load < 26000) gx_over = 0; if (gx_over && load > 34000) gx_over = 2; else if (gx_over == 2 && load < 31500) gx_over = 1;
-        if (hist[frame_no & 63].busy > 500000) load = 40000, gx_over = 2, tiny_grow = 2;       /* the picture a map was loaded in: the next ones are dear, everything is new */
-        if (fix >= 0) gx_over = fix; n_over += !!gx_over;
-        float g = tiny_grow, top = gx_over == 2 ? 2.4f : 2; if (gx_over == 2 && g < top) g += 0.08f; else if (g > top) g -= 0.02f; else if (fix >= 0 ? fix : load > 29500) g += 0.02f; else if (fix >= 0 || load < 26000) g -= 0.01f; tiny_grow = g < 1 ? 1 : g; }
+        if (hist[frame_no & 63].busy > 500000) load = 40000, gx_over = 2;       /* the picture a map was loaded in: the next ones are dear, everything is new */
+        if (fix >= 0) gx_over = fix; n_over += !!gx_over; }
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; if (ahead < 0) show_start(); if (!ahead) { fps_draw((frame_no - 1) % NFB * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % NFB * FB_SIZE)); } }
     { extern int osk_between(u32), osk_wanted(void), movie_wanted(void); int stop = osk_wanted() || movie_wanted(); if (movie_wanted()) movie_run(); if (stop) show_hold(1); if (osk_between(frame_no)) { swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; } if (stop) show_hold(0); }
 #ifdef DRAWLOG
@@ -795,7 +858,7 @@ void gx_report(void) {
 #endif
     { extern void snd_report(void); snd_report(); } say("pictures %u, textures converted %u, dropped draws %u, longest GE time %u us, free heap %u\n", (unsigned)frame_no, (unsigned)n_tex, (unsigned)n_drop, (unsigned)ge_max, (unsigned)sceKernelTotalFreeMemSize());
     say("switches of the picture: %u, %u of them in the same vblank as the one before\n", (unsigned)n_swaps, (unsigned)n_early);
-    say("runs: %u with %u shapes, %u shapes one by one\n", (unsigned)n_runs, (unsigned)n_run_shapes, (unsigned)n_run_not);
+    say("land: %u pictures from the table, %u blocks the long way\n", (unsigned)n_land_pics, (unsigned)n_land_slow); say("runs: %u with %u shapes, %u shapes one by one\n", (unsigned)n_runs, (unsigned)n_run_shapes, (unsigned)n_run_not);
     say("lights: %u, %u of them worked out\n", (unsigned)n_lights_in, (unsigned)n_lights_out);
     { extern u32 n_emitters, n_emitters_saved; say("emitters: %u turns, %u left out\n", (unsigned)n_emitters, (unsigned)n_emitters_saved); } say("shapes on the short way: %u draws, %u geometries on the long way, %u strips, made room %u times\n", (unsigned)n_fastdraw, (unsigned)n_slowgeo, (unsigned)n_strips, (unsigned)n_packs); say("vertices of a picture: %u KB of the video memory, %u KB beside it\n", (unsigned)vpool_n / 1024, (unsigned)pool_n / 1024); say("vertices kept: %u KB in the video memory, %u moved there later, %u searches for old ones\n", (unsigned)in_vram.bytes / 1024, (unsigned)n_moved, (unsigned)n_sweeps); say("fast textures: %u made, %u bytes\n", (unsigned)n_fast, (unsigned)tex_fast_bytes); say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes, %u without a place, %u sweeps\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n, (unsigned)n_nokeep, (unsigned)n_sweeps);
     for (u32 i = frame_no > 20 ? frame_no - 20 : 0; i + 1 < frame_no; i++) say("  picture %u: %u us since the last one, busy %u us, GE %u us, %u draws, %u vertices\n", (unsigned)i, (unsigned)hist[i & 63].cpu, (unsigned)hist[i & 63].busy, (unsigned)hist[i & 63].ge, (unsigned)hist[i & 63].draws, (unsigned)hist[i & 63].verts);

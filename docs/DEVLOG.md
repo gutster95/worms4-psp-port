@@ -342,3 +342,16 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * Two finished pictures in stock and a thread that shows them when the sound gets there. Test runs leave the videos out, except with `movies.txt`.
 * `-O3` for `movie.o` made the program too large for the room below the game's image (790 KB in all; 759 fit): "no memory 800200d9" at the start.
 * Seen on the PSP: the three logos at the start, story mode -> MEETPROF -> skipped -> book -> mission. The heaviest maps are as fast as before.
+
+## Objects came and went (31 December)
+
+* Played by hand: things popped in and out, so nobody could judge whether something stood in front of an enemy. The reason was our own limit for small things: 10 pixels of radius, 16 to 38 for part 4 under load.
+  A log of what fell under it: part 4 holds nothing but the blocks of the land (up to 50 a picture), part 8 mines (radius 6 to 8), crates and the bodies of worms (20). So it was never "small scenery".
+* Now fixed limits that do not depend on the load: land none, things 2 pixels, parts of figures and splinters below radius 4.6: 5 pixels. `tiny.txt`: "things parts". `tinypart.txt` is gone (there `4 0` meant "10", not "off",
+  which made the land look free at first).
+* Price on the PSP: up to 250 draws more, 3 to 8 ms. Each block of the land went the whole way (view, queue, shape, record). As a table (ARCHITECTURE, "The land as a table") that costs 2 to 4 ms less.
+* Work per second, ms, before / now. StormTheCastle: quiet 26 to 28 / 26 to 30, the three worst seconds of the explosion 34 to 36 / 39 to 41 (one run 44). ReSubmission: worst seconds 32 / 34 to 38 (one run 40).
+  Two runs of the same program differ by about 2 ms. So large explosions on the heaviest maps are at 25 to 27 pictures a second for some seconds, instead of 28 to 29: the price for seeing everything.
+* Tried without gain: moving the limbs of far figures in every 2nd picture only.
+* What an explosion consists of now (drawing, ms): skinned figures 1.7, particles 1.5, shapes the game does not call fixed 1.0, 74 sets of lights 0.8.
+* `psp.sh` goes back to `host0:/` first: after playing from another folder PSPLink stayed there and did not find the program.
