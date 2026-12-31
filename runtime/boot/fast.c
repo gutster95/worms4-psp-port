@@ -183,6 +183,7 @@ u32 fast_1f3ed8(Frame *f, Ctx *c) { u32 t = f->r[4]; tree_mark(t, 0); tests(f, t
 /* ---------- the scene graph's small, hot functions. They are entered directly by the game's calls (quick[] in hooks.c). ---------- */
 extern u32 node_call(u32 a, u32 b, u32 fn);
 #define W32(a, o) (*(u32 *)((a) + (o)))
+#define H16(a, o) (*(u16 *)((a) + (o)))
 #define B8(a, o) (*(u8 *)((a) + (o)))
 #define VT(s, o) W32(W32(s, 0), o)
 #ifdef DRAWLOG
@@ -894,6 +895,37 @@ int carve_hook(void) {
     if (*b == (3u << 26 | ((0x01f43c0 + D) >> 2 & 0x3ffffff))) *b = 3u << 26 | ((u32)gone_site >> 2 & 0x3ffffff);
 #endif
     (void)b; return 1;
+}
+
+/* 1a18e8: the points of one piece of the land's surface. The cells are the original's (1a12a8, one call for each slice), as are the triangles (267ff8); here is what lies between:
+   every point is moved by the land's shape and turned into the piece's own space, the height rounded to eighths. Then the row of the strips' places. */
+extern u32 node_call8(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h, u32 fn);
+#ifdef MESHCHECK
+static u32 n_by_c; static void mesh_sum(u32 s) {
+    extern void say(const char *, ...); static u32 h = 2166136261u, n, points; u32 k = H16(s, 2634); h = sum(h, (void *)W32(s, 808), 3 * k); points += k; u32 m = (W32(s, 2516) - W32(s, 2512)) >> 1; for (u32 i = 0; i < m; i++) { u32 *a = (u32 *)(W32(s, 2452) + 12 * i), *b = (u32 *)(W32(s, 2524) + 12 * i), v[4] = {a[0] - W32(s, 48), a[1] - W32(s, 48), b[0] - W32(s, 48), a[2] + b[2]}; h = sum(h, v, 4); }
+    if (++n % 50 == 0 || n < 5) say("MESHCHECK (%u by C) %u: %u points, %u strips, sum %08x\n", (unsigned)n_by_c, (unsigned)n, (unsigned)points, (unsigned)m, (unsigned)h);
+}
+u32 mesh_seen(u32 s, u32 a, u32 b) { mesh_sum(s); return node_call3(s, a, b, 0x0267ff8 + D); }
+#endif
+u32 n_surface(u32 s, u32 to, u32 way) {
+    if (B8(s, 672)) node_call(s, to, 0x01b11b8 + D);
+    u32 m = (s32)(W32(s, 2516) - W32(s, 2512)) >> 1; memset((void *)W32(s, 2512), 0, 2 * m); memset((void *)W32(s, 2584), 0, 2 * m);
+    u32 mark = W32(s, 868) + 91, cell = 343, row = W32(s, 632), odd = B8(s, 2928); H16(s, 2632) = 0; H16(s, 2634) = 0; memset((void *)W32(s, 2644), 255, 11664);
+    float at[3] = {0, 0, 0}; for (s32 i = 1; i <= (s32)G32(0x80602c); i++) { float p[4] = {at[0], at[1], at[2]}; node_call8(s, W32(s, 644) + i - 1, cell, row, (u32)p, way, mark, odd, 0x01a12a8 + D); odd = (odd + 2) & 255; at[2] += 1; cell += 324; row += 4 * B8(s, 628); mark += 81; }
+    u32 w = W32(s, 668); const float *M = (float *)(s + 324), *c = (float *)(w + 288), *A = (float *)W32(s, 648), *B = (float *)W32(s, 652), *o = (float *)(s + 656); float *v = (float *)W32(s, 808);
+    float cx = c[0], cy = c[1], cz = c[2], ox = o[0], oy = o[1], oz = o[2], nx = B8(w, 459), nz = B8(w, 457); int top = B8(w, 458) - 1;
+    for (u32 n = H16(s, 2634); n; n--, v += 3) {
+        float x = v[0] + ox, y = v[1] + oy, z = v[2] + oz; int k = (int)y; if (k < 0) k = 0; if (k > top) k = top; float f = y - k, g = 1.0f - f; const float *a = A + 2 * k, *b = B + 2 * k;
+        float a0 = a[2] * f + a[0] * g, a1 = a[3] * f + a[1] * g, b0 = b[2] * f + b[0] * g, b1 = b[3] * f + b[1] * g;
+        x = x + (a0 + x * (b0 - a0) / nx) - cx; z = z + (a1 + z * (b1 - a1) / nz) - cz; y -= cy;
+        v[0] = x * M[0] + y * M[3] + z * M[6] + M[9]; v[1] = (float)((int)((x * M[1] + y * M[4] + z * M[7] + M[10]) * 16.0f) & ~1) * 0.0625f; v[2] = x * M[2] + y * M[5] + z * M[8] + M[11];
+    }
+    u32 p = W32(s, 48), e = W32(s, 52), *a = (u32 *)W32(s, 2452), *b = (u32 *)W32(s, 2524); for (u32 i = 0; i < m; i++, a += 3, b += 3) { a[0] = p + 16 * i; b[0] = a[0] + 8; a[1] = b[1] = p; a[2] = b[2] = e; }
+    W32(s, 40) = 0x02649e8 + D; W32(s, 44) = 0x0268210 + D;
+#ifdef MESHCHECK
+    n_by_c++; mesh_sum(s);
+#endif
+    node_call3(s, to, way, 0x0267ff8 + D); return 0;
 }
 
 /* ---------- work an explosion leaves behind ----------

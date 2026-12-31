@@ -236,6 +236,22 @@ node_call6:
     lw $16, 16($sp)
     jr $31
     addiu $sp, $sp, 32
+/* the same with eight arguments, the function comes on the stack */
+    .globl node_call8
+node_call8:
+    lw $24, 0($sp)
+    addiu $sp, $sp, -32
+    sw $16, 16($sp)
+    sw $31, 20($sp)
+    move $16, $sp
+    li $2, -16
+    jalr $24
+    and $sp, $sp, $2
+    move $sp, $16
+    lw $31, 20($sp)
+    lw $16, 16($sp)
+    jr $31
+    addiu $sp, $sp, 32
 /* the same with three arguments: node_call3(a0, a1, a2, fn) */
     .globl node_call3
 node_call3:
