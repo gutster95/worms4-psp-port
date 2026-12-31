@@ -24,6 +24,7 @@ static int start(SceSize n, void *a) {
     Thr *t = &th[*(int *)a]; u32 io[13] = {0}; io[0] = t->arg; io[12] = t->gp; set_ctx(t->ctx); game_call(t->entry, io);
     t->used = 0; sceKernelExitDeleteThread(0); return 0;
 }
+int kernel_in_main(void) { return sceKernelGetThreadId() == th[1].uid; }
 void kernel_main_thread(Ctx *c) { th[1].used = 1; th[1].uid = sceKernelGetThreadId(); th[1].ctx = c; th[1].prio = 1; }
 static const char *name(int n) {
     switch (n) { case 2: return "SetGsCrt"; case 16: return "AddIntcHandler"; case 18: return "AddDmacHandler"; case 20: return "EnableIntc"; case 21: return "DisableIntc"; case 22: return "EnableDmac"; case 32: return "CreateThread";

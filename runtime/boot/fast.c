@@ -964,7 +964,7 @@ u32 n_places(u32 me) {
     static u32 busy, h; if (!busy) { busy = hot_addr(0x18a300); h = hot_addr(0x118a40); }
     if (node_call(me, 0, busy) || W32(me, 76) == W32(me, 80)) return 10; node_call(me, 0, h); return gx_over ? 40 : 10;
 }
-u32 n_craters(void) { static u32 h; if (!h) h = hot_addr(0x1b21f8); if (pic_no & (gx_over ? 3 : 1)) return 0; node_call(1, 10, h); return 0; }
+u32 n_craters(void) { static u32 h; if (!h) h = hot_addr(0x1b21f8); if (pic_no % (gx_over == 2 ? 6 : gx_over ? 4 : 2)) return 0; node_call(1, 10, h); return 0; }
 
 /* 1df4f0: a ray (start, step) through objects and landscape; result: how far (805a34, 1001: nothing hit) and where (9874b8).
    The camera (217478, 2188b8) sends 8 rays, 4 times a picture, all but the same ones: one that was free in this picture and has moved less than

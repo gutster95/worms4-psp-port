@@ -679,7 +679,7 @@ static void present(void *fb) {
     n_swaps++; if ((int)sceDisplayGetVcount() == swap_vc) { n_early++; if (wait) { u32 t = sceKernelGetSystemTimeLow(); sceDisplayWaitVblankStart(); idle_us += sceKernelGetSystemTimeLow() - t; } }
     sceDisplaySetFrameBuf(fb, 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); swap_vc = sceDisplayGetVcount();
 }
-u32 n_over, busy_us; int gx_over;
+extern float tiny_grow; u32 n_over, busy_us; int gx_over;          /* gx_over: 1 too much work, 2 far too much (explosions) */
 void gx_end(Frame *f, Ctx *c) {
     extern volatile int wd_stop; extern void report_hang(void);
     { extern volatile int exit_asked; if (exit_asked) { exit_asked = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending: PS button\n"); sceDisplayWaitVblankStart(); finish(); } }
@@ -691,8 +691,10 @@ void gx_end(Frame *f, Ctx *c) {
     in_frame = 0; records_end(); fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     {   /* too much work for 30 pictures a second? Then particles and changing displays go at half rate (fast.c). load.txt: 0 never, 1 always */
         static int fix = -2; static u32 load; if (fix == -2) { fix = -1; extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/load.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); fix = t == '1'; } }
-        u32 w = hist[frame_no & 63].busy; if (w > 60000) w = 60000; busy_us = w; load += (s32)(w - load) / 8; if (load > 30500) gx_over = 1; else if (load < 26000) gx_over = 0; if (fix >= 0) gx_over = fix; n_over += gx_over;
-        extern float tiny_grow; float g = tiny_grow; if (fix >= 0 ? fix : load > 29500) g += 0.02f; else if (fix >= 0 || load < 26000) g -= 0.01f; tiny_grow = g < 1 ? 1 : g > 2 ? 2 : g; }
+        u32 w = hist[frame_no & 63].busy; if (w > 60000) w = 60000; busy_us = w; load += (s32)(w - load) / 8; if (load > 30500) gx_over = 1; else if (load < 26000) gx_over = 0; if (gx_over && load > 34000) gx_over = 2; else if (gx_over == 2 && load < 31500) gx_over = 1;
+        if (hist[frame_no & 63].busy > 500000) load = 40000, gx_over = 2, tiny_grow = 2.5f;       /* the picture a map was loaded in: the next ones are dear, everything is new */
+        if (fix >= 0) gx_over = fix; n_over += !!gx_over;
+        float g = tiny_grow, top = gx_over == 2 ? 3 : 2; if (gx_over == 2 && g < top) g += 0.08f; else if (g > top) g -= 0.02f; else if (fix >= 0 ? fix : load > 29500) g += 0.02f; else if (fix >= 0 || load < 26000) g -= 0.01f; tiny_grow = g < 1 ? 1 : g > 3 ? 3 : g; }
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; if (ahead < 0) show_start(); if (!ahead) { fps_draw((frame_no - 1) % NFB * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % NFB * FB_SIZE)); } }
     { extern int osk_between(u32), osk_wanted(void); int stop = osk_wanted(); if (stop) show_hold(1); if (osk_between(frame_no)) { swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; } if (stop) show_hold(0); }
 #ifdef DRAWLOG
@@ -704,6 +706,10 @@ void gx_end(Frame *f, Ctx *c) {
     sceKernelDcacheWritebackAll(); sent = frame_no; ge_start = sceKernelGetSystemTimeLow(); sceGuSendList(GU_TAIL, lists[frame_no & 1], 0); u32 mine = frame_no++; { extern u32 pic_no; pic_no = frame_no; }
     /* far enough ahead? While loading a second thread draws too: everyone waits for his own picture, otherwise the more important one takes every free place */
     if (ahead > 0) { u32 w = sceKernelGetSystemTimeLow(); while ((s32)(mine - shown) > ahead + 1) sceDisplayWaitVblankStart(); gate_us = sceKernelGetSystemTimeLow() - w; }
+    {   /* The loading screen (thread 3d25b8, more important than the one that loads) has four pictures and goes on to the next after drawing each of them four times.
+           Three of the four are left out: its counter goes on by three and it waits as long as they would have taken, or until loading is over. */
+        extern int kernel_in_main(void); volatile u32 *load = (u32 *)(0x6f7180 + 0x08800000);
+        if (ahead > 0 && load[7] && !kernel_in_main()) { load[6] += 3; for (int i = 0; i < 6 && load[7]; i++) sceDisplayWaitVblankStart(); } }
     t_frame = sceKernelGetSystemTimeLow();
 }
 u32 gx_pictures(void) { return n_full; }
