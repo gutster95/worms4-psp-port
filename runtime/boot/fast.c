@@ -343,6 +343,52 @@ u32 n_figure(u32 me, float dt) {
     u32 out[16] __attribute__((aligned(16))); a = W32(me, 196); node_call(a, (u32)out, VT(a, 44)); return 0;
 }
 
+/* 1f0f90(land), once while a level loads: for every ball of the land the others that stand between it and the sun, or in the same direction from its lamp (112). The original compares
+   each with each twice, first to count, then to store (5 s on StormTheCastle). Here the balls lie side by side and the first round keeps what it finds.
+   Tables: 8062e0 first ball of each piece (16 bits), 8062e4 first entry of each ball, 8062e8 piece of each ball (16 bits), 8062ec the entries (16 bits). EXTRA=-DSHADECHECK compares. */
+typedef struct { float x, y, z, r; u32 id, at; } Ball;
+extern void *gx_memory(u32 n), gx_release(void *p); extern u32 node_call3(u32 a, u32 b, u32 c, u32 fn);
+static int shades(const Ball *i, const Ball *j, const float *l, int same) {
+    float x = i->x - j->x, y = i->y - j->y, z = i->z - j->z, R = j->r + i->r, d = x * l[0] + y * l[1] + z * l[2];
+    if (d < 1000.0f + R && (same ? 0 < d : -R < d) && x * x + y * y + z * z < R * R + d * d) return 1;
+    if (j->id != i->id || i->id == 255) return 0;
+    const float *c = (float *)(W32(G32(0x5b8060), 32) + i->id * 48); float a[3] = {i->x - c[0], i->y - c[1], i->z - c[2]}, b[3] = {j->x - c[0], j->y - c[1], j->z - c[2]};
+    float la = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), lb = sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]); if (la == 0) return 1; if (!(la < lb + R)) return 0;
+    float s = lb / la, u = a[0] * s - b[0], v = a[1] * s - b[1], w = a[2] * s - b[2], q = j->r + i->r * lb / la; return u * u + v * v + w * w < q * q;
+}
+static u32 shade_all(u32 land, const Ball *ball, const u16 *own, const u32 *list, u32 total, const float *l, u32 *start, u16 *out, u32 room, u32 h) {
+    u32 n = 0; for (u32 k = 0; k < total; k++) {
+        if (start) start[k] = n; if (h) node_call3(land, ball[k].at, (u32)l, h);
+        if (!(W32(list[own[k]], 20) >> 21 & 1)) continue; for (u32 m = 0; m < total; m++) if (m != k && shades(ball + k, ball + m, l, own[k] == own[m])) { if (n < room) out[n] = m; n++; }
+    }
+    return n;
+}
+#define ROOM 65536
+static u32 shade(u32 land) {
+    static u32 h_new, h_get, h_map; if (!h_new) { h_new = hot_addr(0x4f6540); h_get = hot_addr(0x251bc8); h_map = hot_addr(0x1f0b78); }
+    float l[4] = {0}; u32 name = 0x73a2a0 + D; node_call((u32)&name, (u32)l, h_get); float k = 1.0f / sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]); l[2] *= k; l[0] *= k; l[1] *= k;
+    const u32 *list = (u32 *)LIST0; u32 n = (LIST1 - LIST0) / 4, total = 0; u16 *first = (u16 *)(G32(0x8062e0) = node_call((n + 1) * 2, 0, h_new));
+    for (u32 i = 0; i < n; i++) { first[i] = total; total += W32(W32(W32(list[i], 0), 44), 24); } first[n] = total;
+    u32 *start = (u32 *)(G32(0x8062e4) = node_call((total + 1) * 4, 0, h_new)); u16 *own = (u16 *)(G32(0x8062e8) = node_call((total + 1) * 2, 0, h_new));
+    Ball *ball = gx_memory(total * sizeof(Ball) + 16); u16 *found = gx_memory(ROOM * 2); u32 b = 0; if (!ball) { say("shades: no memory\n"); gx_release(found); memset(start, 0, (total + 1) * 4); G32(0x8062ec) = node_call(2, 0, h_new); return 0; }
+    for (u32 i = 0; i < n; i++) { u32 c = W32(W32(list[i], 0), 44); for (u32 j = 0; j < W32(c, 24); j++, b++) { u32 s = W32(c, 64 + 4 * j); own[b] = i; memcpy(&ball[b], (void *)(s + 20), 16); ball[b].id = B8(s, 112); ball[b].at = s; } }
+    u32 pairs = shade_all(land, ball, own, list, total, l, start, found, found ? ROOM : 0, h_map); u16 *out = (u16 *)(G32(0x8062ec) = node_call(pairs * 2, 0, h_new));
+    if (found && pairs <= ROOM) memcpy(out, found, pairs * 2); else shade_all(land, ball, own, list, total, l, 0, out, pairs, 0);
+    start[total] = pairs; gx_release(ball); gx_release(found); say("shades: %u pieces, %u balls, %u entries\n", (unsigned)n, (unsigned)total, (unsigned)pairs); return 0;
+}
+u32 shade_old[2];
+u32 n_shade(u32 land) {
+#ifdef SHADECHECK
+    u32 *t = (u32 *)(0x1f0f90 + D), mine[2] = {t[0], t[1]}, a = sceKernelGetSystemTimeLow(); t[0] = shade_old[0]; t[1] = shade_old[1]; sceKernelDcacheWritebackInvalidateAll(); sceKernelIcacheInvalidateAll();
+    node_call(land, 0, 0x1f0f90 + D); a = sceKernelGetSystemTimeLow() - a; t[0] = mine[0]; t[1] = mine[1]; sceKernelDcacheWritebackInvalidateAll(); sceKernelIcacheInvalidateAll();
+    u32 old[4] = {G32(0x8062e0), G32(0x8062e4), G32(0x8062e8), G32(0x8062ec)}, n = (LIST1 - LIST0) / 4, total = ((u16 *)old[0])[n], pairs = ((u32 *)old[1])[total], b = sceKernelGetSystemTimeLow(); shade(land); b = sceKernelGetSystemTimeLow() - b;
+    int d0 = memcmp((void *)old[0], (void *)G32(0x8062e0), n * 2 + 2), d1 = memcmp((void *)old[1], (void *)G32(0x8062e4), total * 4 + 4), d2 = memcmp((void *)old[2], (void *)G32(0x8062e8), total * 2);
+    say("shades checked: %u entries before, different: %d %d %d %d; original %u ms, C %u ms\n", (unsigned)pairs, d0, d1, d2, d1 ? -1 : memcmp((void *)old[3], (void *)G32(0x8062ec), pairs * 2), (unsigned)a / 1000, (unsigned)b / 1000); return 0;
+#else
+    return shade(land);
+#endif
+}
+
 /* 22ec10(emitter, time): moves all particles of an emitter, about 55 a picture on StormTheCastle. It works with the time since its last turn (+40), so emitters whose
    particles were drawn outside the view (gfx.c, particles_unseen) get a turn every 4th picture only. Entered through its table of functions (emitter_hook). */
 extern int particles_unseen(u32 set); u32 n_emitters, n_emitters_saved; static u32 h_emitter;

@@ -46,6 +46,7 @@ static void *gx_alloc(u32 n) {
     return 0;
 }
 void *gx_memory(u32 n) { return gx_alloc(n); }
+static void gx_free(void *p); void gx_release(void *p) { gx_free(p); }
 static void gx_free(void *p) { if (p) ((Blk *)p - 1)->used = 0; }
 
 /* ---------- textures ---------- */
