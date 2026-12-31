@@ -214,6 +214,8 @@ void n_mul33(float *o, const float *a, const float *b) {
 }
 /* Things that would be only a few pixels large are left out (a cut, the original draws them): radius in pixels below tiny_px.
    Only the view with perspective; an empty sphere or a radius of 0 (emitters) never counts as small. tiny.txt sets another limit, 0 = off. */
+/* With too much work the limits of scenery and world grow, slowly so that nothing blinks, to twice as much, and shrink again (gx_end in gfx.c). */
+float tiny_grow = 1;
 float tiny_px = 10; static float tiny_part[16] = {[4] = 16, [8] = 10};      /* In a match the scenery (part 4) may lose more, mines and crates (part 8) stay visible longer. tinypart.txt: "part limit part limit ...": other limits for single parts of the picture (4 landscape, 8 world) */
 u32 tiny_hist[8], tiny_n;
 /* 433530(visitor, sphere): 0 outside the view, 1 cuts its border (+44 = 1), 2 inside (+44 = 0) */
@@ -693,7 +695,7 @@ u32 n_scene(u32 s, u32 root) {
 }
 u32 n_balls(u32 s, u32 root) { if (part_rests(part_of(root) - FIRST_PART)) return 0; return n_scene(s, root); }                /* 42e180 */
 u32 n_view(u32 s, u32 root) {                                  /* 436ba0 */
-    u32 part = part_of(root); if (part < 16 && tiny_part[part] > 0 && ground_pic + 2 > pic_no) { float px = tiny_px; tiny_px = tiny_part[part]; tiny_part[part] = 0; u32 r = n_view(s, root); tiny_part[part] = tiny_px; tiny_px = px; return r; }
+    u32 part = part_of(root); if (part < 16 && tiny_part[part] > 0 && ground_pic + 2 > pic_no) { float px = tiny_px, own = tiny_part[part]; tiny_px = own * tiny_grow; tiny_part[part] = 0; u32 r = n_view(s, root); tiny_part[part] = own; tiny_px = px; return r; }
     if (part == 4) { u32 at = n_queued, r = n_scene(s, root); if (n_queued != at) { static int first; if (!first++ && parts) for (int i = 0; i < NPART; i++) { Part *p = parts + i; p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } ground_pic = pic_no; } return r; }
     if (part < FIRST_PART || part >= FIRST_PART + NPART) return n_scene(s, root);
     if (!parts) { extern void *gx_memory(u32); parts = gx_memory(NPART * sizeof *parts); if (!parts) return n_scene(s, root); memset(parts, 0, NPART * sizeof *parts); } Part *p = parts + part - FIRST_PART;

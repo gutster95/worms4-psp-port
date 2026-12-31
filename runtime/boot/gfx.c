@@ -667,9 +667,9 @@ static void show_start(void) {
 static void show_hold(int on) {
     if (ahead <= 0) return; if (on) while ((s32)(sent - shown) > 0) sceDisplayWaitVblankStart(); hold = on; while (on && !held) sceDisplayWaitVblankStart();
 }
-/* the time the next picture stands for, in us: two vblanks, and what the screen had to wait for pictures that came too late (at most 40 ms in one go, as on the PS2) */
+/* the time the next picture stands for, in us: two vblanks, and what the screen had to wait for pictures that came too late (at most 50 ms in one go: down to 20 pictures a second the game keeps its speed) */
 u32 show_time(void) {
-    static u32 seen, debt; u32 l = n_late; debt += (l - seen) * 16683; seen = l; if (debt > 50000) debt = 50000; u32 more = debt > 6633 ? 6633 : debt; debt -= more; return 33367 + more;
+    static u32 seen, debt; u32 l = n_late; debt += (l - seen) * 16683; seen = l; if (debt > 100000) debt = 100000; u32 more = debt > 16633 ? 16633 : debt; debt -= more; return 33367 + more;
 }
 /* The old way (ahead.txt 0). A switch takes effect with the next vblank. Two of them before it would leave the third buffer on screen, the one the GE gets next:
    so at most one switch per vblank. novsync.txt: only count, do not wait. */
@@ -691,7 +691,8 @@ void gx_end(Frame *f, Ctx *c) {
     in_frame = 0; records_end(); fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     {   /* too much work for 30 pictures a second? Then particles and changing displays go at half rate (fast.c). load.txt: 0 never, 1 always */
         static int fix = -2; static u32 load; if (fix == -2) { fix = -1; extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/load.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); fix = t == '1'; } }
-        u32 w = hist[frame_no & 63].busy; if (w > 60000) w = 60000; busy_us = w; load += (s32)(w - load) / 8; if (load > 30500) gx_over = 1; else if (load < 26000) gx_over = 0; if (fix >= 0) gx_over = fix; n_over += gx_over; }
+        u32 w = hist[frame_no & 63].busy; if (w > 60000) w = 60000; busy_us = w; load += (s32)(w - load) / 8; if (load > 30500) gx_over = 1; else if (load < 26000) gx_over = 0; if (fix >= 0) gx_over = fix; n_over += gx_over;
+        extern float tiny_grow; float g = tiny_grow; if (fix >= 0 ? fix : load > 29500) g += 0.02f; else if (fix >= 0 || load < 26000) g -= 0.01f; tiny_grow = g < 1 ? 1 : g > 2 ? 2 : g; }
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; if (ahead < 0) show_start(); if (!ahead) { fps_draw((frame_no - 1) % NFB * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % NFB * FB_SIZE)); } }
     { extern int osk_between(u32), osk_wanted(void); int stop = osk_wanted(); if (stop) show_hold(1); if (osk_between(frame_no)) { swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; } if (stop) show_hold(0); }
 #ifdef DRAWLOG

@@ -274,7 +274,7 @@ static void o_lua_gc(Frame *f, Ctx *c) { static u32 n; if (f->r[5] == 0 && (++n 
 extern void o_plan_end(Frame *, Ctx *), o_reach(Frame *, Ctx *);
 static void o_time_step(Frame *f, Ctx *c) {
     static u32 last, rest, n, sum, t0; u32 now = sceKernelGetSystemTimeLow(), d = now - last + rest; last = now; if (f->r[5] != 40 || seed) return;
-    { extern int ahead; extern u32 show_time(void); static u32 over; if (ahead > 0) { d = show_time() + over; over = d % 1000; f->r[5] = d / 1000; sum += f->r[5]; if (++n == 300) { say("game time %u ms in %u ms\n", (unsigned)sum, (unsigned)(now - t0) / 1000); n = sum = 0; t0 = now; } return; } }
+    { extern int ahead; extern u32 show_time(void); static u32 over; if (ahead > 0) { d = show_time() + over; over = d % 1000; f->r[5] = d / 1000; sum += f->r[5]; if (++n == 100) { say("game time %u ms in %u ms\n", (unsigned)sum, (unsigned)(now - t0) / 1000); n = sum = 0; t0 = now; } return; } }
     u32 ms = d / 1000; rest = d % 1000; if (ms >= 40) { ms = 40; rest = 0; } if (ms < 10) ms = 10; f->r[5] = ms;
     sum += ms; if (++n == 300) { say("game time %u ms in %u ms\n", (unsigned)sum, (unsigned)(now - t0) / 1000); n = sum = 0; t0 = now; }
 }

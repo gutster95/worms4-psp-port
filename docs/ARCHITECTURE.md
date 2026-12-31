@@ -60,14 +60,15 @@ with `LIVEMASK=1`).
 A thread (`show_thread` in `gfx.c`) shows one finished picture every second vblank: 30 a second, never more. The game may be two pictures in front of the screen (`ahead`), so a single
 long picture (an explosion, a crater) uses up the stock and is not seen. Price: about 66 ms more from a button to the screen. `ahead.txt` with 0: no stock, each picture shown at once, as before.
 * Picture k lies in buffer k % 5. After sending it to the GE the game waits until the screen has reached picture k - 3. Each thread waits for its own picture: while loading two threads draw.
-* The time a picture stands for (`show_time`, given to the game in `o_time_step`) is what the screen shows, two vblanks, plus the vblanks the screen had to wait, at most 40 ms in one go.
+* The time a picture stands for (`show_time`, given to the game in `o_time_step`) is what the screen shows, two vblanks, plus the vblanks the screen had to wait, at most 50 ms in one go: the speed of the game does not depend on the pictures a second down to 20.
   Not the time the CPU took: with a stock that is shorter or longer than what is seen. Runs with `seed.txt` always pass 40 ms.
 * Before the PSP's keyboard comes up the stock is shown and the thread stands still (`show_hold`).
 * Log: "shown 30, after 2 vblanks 30, 3: 0 ..." once a second. This line says whether the picture is smooth; "work" says how much there was to do.
 
 ### Too much work
 `gx_over` is set above 30.5 ms of work on average and cleared below 26 ms (`load.txt`: 0 never, 1 always). Then these get fewer turns: particle emitters, displays that change, the light on
-the land after an explosion, the computer player's walk map, the shapes of the land around craters. The computer player plans in the time the last picture had left (1 to 7 ms).
+the land after an explosion, the computer player's walk map, the shapes of the land around craters. The size below which scenery and world objects are
+not drawn grows slowly to twice as much above 29.5 ms (`tiny_grow`: 16 -> 32 and 10 -> 20 pixels) and shrinks again below 26. The computer player plans in the time the last picture had left (1 to 7 ms).
 
 ### Savegames, keyboard
 `save.c` stands in for Sony's memory card library: one card in memory with one file, kept as a PSP savegame through the utility. `osk.c` patches two calls of the game's keyboard and brings up the PSP's.

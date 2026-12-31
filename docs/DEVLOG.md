@@ -276,3 +276,12 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
   The next real step would be to keep finished meshes in a file, as with the walk map.
 * Last check with brake 120 and `seed.txt`, about 18 s of a match after the first second: StormTheCastle 12 late pictures, all around the explosions; ReSubmission 5, four of them in the second second.
   The first second after loading has 7 to 8 late ones on both.
+
+## The same on the PSP (444 MHz, StormTheCastle unless said otherwise)
+
+* The day's changes, worst second of the scripted match: 63 -> 45 ms of work. A plateau stayed: 11 s of a wide view with 676 draws at 36.3 ms, 23 of 28 pictures on time.
+* Split up there: game logic 17.4 ms (scheduler 7.6, else many small parts), drawing pass 9.6, visibility 5.5. No single large thing left, so fewer things are drawn when there is too much work:
+  the limit for tiny objects grows slowly to twice its size (`tiny_grow`). 676 -> 574 draws, 36.3 -> about 31 ms, nearly all pictures of the plateau on time. Seen: small plants and stones far away are missing.
+* Speed of the game: it passes the time the pictures are shown, not a fixed step. Measured without `seed.txt` at 27.6 pictures a second: 10,873 ms of game time in 10,879 ms. The cap was
+  40 ms a picture (slower below 25 a second), now 50 (20 a second). After that every 100 pictures of the match within 20 ms of real time.
+* Left: the big explosion (two seconds at 38-40 ms, 25 to 27 pictures a second) and the first second after loading.
