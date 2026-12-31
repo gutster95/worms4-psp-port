@@ -15,6 +15,7 @@
 #define W 480
 #define H 272
 #define FB_SIZE 0x44000
+#define NFB 5           /* pictures in the video memory; behind them the depth buffer */
 #define LIST_BYTES (384 * 1024)
 #define POOL_BYTES (1024 * 1024)
 #ifdef TRACEC
@@ -28,7 +29,8 @@ static float model[16], proj[16]; static u32 clear_colour = 0xff000000;
 static const u32 *state; static int nlights; static float ldir[3][3], lcol[3][3], lamb[3]; 
 static u32 st_ge, st_wait, st_draw, st_vert, st_new, st_skin; static u32 n_draw, n_vert, n_drop, n_tex, ge_start, t_frame, t_build; static volatile u32 ge_us, ge_max;
 static struct { u32 cpu, ge, draws, verts, busy; } hist[64]; static u32 n_full; u32 idle_us;      /* idle_us: time the game waited for the screen */
-static void ge_done(int id) { ge_us = sceKernelGetSystemTimeLow() - ge_start; if (ge_us > ge_max) ge_max = ge_us; }
+static volatile u32 sent, drawn;
+static void ge_done(int id) { drawn = sent; ge_us = sceKernelGetSystemTimeLow() - ge_start; if (ge_us > ge_max) ge_max = ge_us; }
 
 /* ---------- memory behind the game's own ---------- */
 #ifdef TRACEC                                                   /* the trace needs memory of its own */
@@ -581,7 +583,7 @@ u32 gx_sprites(Frame *f, Ctx *c) {
 
 /* ---------- pictures ---------- */
 static void shot(int n) { extern char home[]; char s[160]; static int on = -1; if (on < 0) { SceUID q = sceIoOpen("noshots.txt", PSP_O_RDONLY, 0); on = q < 0; if (q >= 0) sceIoClose(q); } if (!on) return;   /* noshots.txt: not over USB, large writes beside others put usbhostfs out of step */
-    snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); void *p; int w, m; sceDisplayGetFrameBuf(&p, &w, &m, 1); sceIoWrite(o, (void *)((u32)p | 0x40000000), 512 * H * 2); sceIoClose(o); }
+    snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, (void *)(0x44000000 + (frame_no - 1) % NFB * FB_SIZE), 512 * H * 2); sceIoClose(o); }
 extern u32 *emu_prof; static u32 prof_from; static SceUID prof_block;
 #define PROF_BYTES 0x490000
 static void prof_start(void) {                                 /* only when profile.txt names the picture to start at */
@@ -602,7 +604,7 @@ void gx_begin(Frame *f, Ctx *c) {
         sceGuInit(); sceGuSetCallback(GU_CALLBACK_FINISH, ge_done); sceGuStart(GU_DIRECT, lists[0]); sceGuDispBuffer(W, H, 0, 512); sceGuFinish(); sceGuSync(0, 0); sceGuDisplay(GU_TRUE); }
     fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_matrix = 0; light_list[0] = light_list[1] = 0;
     if (cache_full) { sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); if (skins) memset(skins, 0, NSKIN * sizeof *skins); skin_n = 0; cache_full = 0; n_flush++; }
-    sceGuStart(GU_SEND, lists[frame_no & 1]); sceGuDrawBuffer(GU_PSM_5650, (void *)(frame_no % 3 * FB_SIZE), 512); sceGuDepthBuffer((void *)(3 * FB_SIZE), 512);
+    sceGuStart(GU_SEND, lists[frame_no & 1]); sceGuDrawBuffer(GU_PSM_5650, (void *)(frame_no % NFB * FB_SIZE), 512); sceGuDepthBuffer((void *)(NFB * FB_SIZE), 512);
     sceGuOffset(2048 - W / 2, 2048 - H / 2); sceGuViewport(2048, 2048, W, H); sceGuDepthRange(65535, 0); sceGuScissor(0, 0, W, H); sceGuEnable(GU_SCISSOR_TEST); sceGuEnable(GU_CLIP_PLANES); sceGuEnable(GU_BLEND); sceGuEnable(GU_DITHER); { static const ScePspIMatrix4 dm = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}}; sceGuSetDither(&dm); } sceGuShadeModel(GU_SMOOTH);
     sceGuDisable(GU_CULL_FACE); sceGuDisable(GU_FOG); sceGuDisable(GU_LIGHTING); sceGuColorMaterial(GU_AMBIENT | GU_DIFFUSE); sceGuDepthMask(GU_FALSE); sceGuClearColor(clear_colour); sceGuClearDepth(0); sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
     ScePspFMatrix4 id = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}; sceGuSetMatrix(GU_VIEW, &id);
@@ -610,15 +612,16 @@ void gx_begin(Frame *f, Ctx *c) {
 }
 /* FPS counter, the same as in the other ports: 3x5 font at 2x, top right, drawn by the CPU into the finished picture.
    Counts pictures really drawn; the longest interval goes to the log. The file "nofps.txt" switches it off. */
-static int fps_on = -1; static u32 fps_t0, fps_last, fps_n, fps_worst, fps_show;
+static u32 gate_us; static int fps_on = -1; static u32 fps_t0, fps_last, fps_n, fps_worst, fps_show;
 static void fps_count(void) {
     u32 now = sceKernelGetSystemTimeLow(), d;
     if (fps_on < 0) { SceUID o = sceIoOpen("nofps.txt", PSP_O_RDONLY, 0); fps_on = o < 0; if (o >= 0) sceIoClose(o); fps_t0 = fps_last = now; }
     if (!n_draw) return;
     st_draw += n_draw; st_vert += n_vert; st_ge += ge_us; d = now - fps_last; fps_last = now; fps_n++; if (d > fps_worst) fps_worst = d; { extern void time_picture(u32, u32); time_picture(d, n_draw); }
-    { static u32 all, most, over, n; u32 w = d - idle_us; if ((s32)w < 0) w = 0; all += w; n++; if (w > most) most = w; over += w > 33366;       /* without the waiting for the screen: what the CPU really had to do */
+    { static u32 all, most, over, n; u32 w = d - idle_us - gate_us; gate_us = 0; if ((s32)w < 0) w = 0; all += w; n++; if (w > most) most = w; over += w > 33366;       /* without the waiting for the screen: what the CPU really had to do */
       if (now - fps_t0 >= 1000000) { say("work %u us a picture, most %u, %u of %u over 33 ms\n", (unsigned)(all / n), (unsigned)most, (unsigned)over, (unsigned)n); all = most = over = n = 0; } }
-    if (now - fps_t0 >= 1000000) { fps_show = (fps_n * 1000000ull + (now - fps_t0) / 2) / (now - fps_t0); say("fps %u, longest %u ms, per picture: GE %u us, waited for it %u us, draws %u, vertices %u, converted %u, skinned %u\n", (unsigned)fps_show, (unsigned)(fps_worst + 500) / 1000, (unsigned)(st_ge / fps_n), (unsigned)(st_wait / fps_n), (unsigned)(st_draw / fps_n), (unsigned)(st_vert / fps_n), (unsigned)(st_new / fps_n), (unsigned)(st_skin / fps_n));  { extern void time_report(u32); time_report(fps_n); extern u32 n_trees, n_nodes; static u32 vb0; extern volatile u32 hw_vblanks; extern u32 hw_wakes, hw_dmas; say("  cpu %d MHz, per picture: %u collision queries, %u nodes, %u/10 vblanks; %u wakeups and %u DMA ends in the last second\n", scePowerGetCpuClockFrequencyInt(), (unsigned)(n_trees / fps_n), (unsigned)(n_nodes / fps_n), (unsigned)((hw_vblanks - vb0) * 10 / fps_n), (unsigned)hw_wakes, (unsigned)hw_dmas); hw_wakes = hw_dmas = 0; { extern u32 sys_count[256], emu_n; static u32 was[256], en; say("  system calls per picture:"); for (int i = 0; i < 256; i++) { if (sys_count[i] - was[i] >= fps_n) say(" %d:%u", i, (unsigned)((sys_count[i] - was[i]) / fps_n)); was[i] = sys_count[i]; } say("; helper %u\n", (unsigned)((emu_n - en) / fps_n)); en = emu_n; } n_trees = n_nodes = 0; vb0 = hw_vblanks; } { extern void kernel_stacks(void); static int k; if (k++ % 4 == 0) kernel_stacks(); } st_ge = st_wait = st_draw = st_vert = st_new = st_skin = 0; fps_t0 = now; fps_n = fps_worst = 0; }
+    if (now - fps_t0 >= 1000000) { extern int ahead; extern u32 n_shown, n_gap[]; static u32 old[7]; u32 pace = (fps_n * 1000000ull + (now - fps_t0) / 2) / (now - fps_t0); if (ahead <= 0) fps_show = pace; else { say("shown %u, after 2 vblanks %u, 3: %u, 4: %u, more: %u\n", (unsigned)(n_shown - old[0]), (unsigned)(n_gap[2] - old[2]), (unsigned)(n_gap[3] - old[3]), (unsigned)(n_gap[4] - old[4]), (unsigned)(n_gap[5] - old[5])); old[0] = n_shown; for (int i = 2; i < 6; i++) old[i] = n_gap[i]; }
+      say("fps %u, longest %u ms, per picture: GE %u us, waited for it %u us, draws %u, vertices %u, converted %u, skinned %u\n", (unsigned)pace, (unsigned)(fps_worst + 500) / 1000, (unsigned)(st_ge / fps_n), (unsigned)(st_wait / fps_n), (unsigned)(st_draw / fps_n), (unsigned)(st_vert / fps_n), (unsigned)(st_new / fps_n), (unsigned)(st_skin / fps_n));  { extern void time_report(u32); time_report(fps_n); extern u32 n_trees, n_nodes; static u32 vb0; extern volatile u32 hw_vblanks; extern u32 hw_wakes, hw_dmas; say("  cpu %d MHz, per picture: %u collision queries, %u nodes, %u/10 vblanks; %u wakeups and %u DMA ends in the last second\n", scePowerGetCpuClockFrequencyInt(), (unsigned)(n_trees / fps_n), (unsigned)(n_nodes / fps_n), (unsigned)((hw_vblanks - vb0) * 10 / fps_n), (unsigned)hw_wakes, (unsigned)hw_dmas); hw_wakes = hw_dmas = 0; { extern u32 sys_count[256], emu_n; static u32 was[256], en; say("  system calls per picture:"); for (int i = 0; i < 256; i++) { if (sys_count[i] - was[i] >= fps_n) say(" %d:%u", i, (unsigned)((sys_count[i] - was[i]) / fps_n)); was[i] = sys_count[i]; } say("; helper %u\n", (unsigned)((emu_n - en) / fps_n)); en = emu_n; } n_trees = n_nodes = 0; vb0 = hw_vblanks; } { extern void kernel_stacks(void); static int k; if (k++ % 4 == 0) kernel_stacks(); } st_ge = st_wait = st_draw = st_vert = st_new = st_skin = 0; fps_t0 = now; fps_n = fps_worst = 0; }
 }
 static void fps_draw(u32 offset) {
     static const u16 font[10] = {075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717};
@@ -638,9 +641,39 @@ static void records_end(void) {
     }
     if (!ok) me_work(all, 0, 0, 0, &r); n_hidden += r.hidden; n_vert += r.verts; n_words += r.words;
 }
-/* A switch takes effect with the next vblank. Two of them before it would leave the third buffer on screen, the one the GE gets next:
+/* ---------- showing the pictures ----------
+   Finished pictures wait in a row and a thread shows one every second vblank, so 30 a second at even distances. The game may be AHEAD pictures in front of the screen:
+   a single long picture then only uses up the stock and nobody sees it. Price: that much more time from a button to the screen (33 ms each).
+   ahead.txt: another number, 0 to 2; 0 shows every picture as soon as it is done, with nothing in stock, as it was before.
+   Picture k is drawn into buffer k % NFB. After it has gone to the GE the game waits until the screen has reached picture k - 1 - ahead; the buffer of k + 1 is then no longer shown (NFB = ahead + 3). */
+int ahead = -1; static volatile u32 shown; static volatile int hold, held; static volatile u32 n_late; u32 n_shown, n_gap[6]; static u32 n_swaps, n_early;
+static int show_thread(SceSize n, void *a) {
+    u32 vc = sceDisplayGetVcount(), at = vc, t0 = vc, count = 0, next = shown;
+    for (;;) {
+        sceDisplayWaitVblankStart(); vc = sceDisplayGetVcount(); shown = next;                   /* the switch asked for at the last vblank is done now */
+        if (hold) { held = 1; at = vc; continue; } held = 0; if (vc - at < 2) continue;
+        if (vc - t0 >= 60) { fps_show = (count * 60 + (vc - t0) / 2) / (vc - t0); count = 0; t0 = vc; }
+        if ((s32)(drawn - next) <= 0) { n_late++; continue; }
+        next++; u32 gap = vc - at; at = vc; n_gap[gap > 5 ? 5 : gap]++; n_shown++; count++; fps_draw(next % NFB * FB_SIZE);
+        sceDisplaySetFrameBuf((void *)(0x04000000 + next % NFB * FB_SIZE), 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME);
+    }
+    return 0;
+}
+static void show_start(void) {
+    extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/ahead.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); ahead = 2; if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); if (t >= '0' && t <= '2') ahead = t - '0'; }
+    if (ahead) { SceUID t = sceKernelCreateThread("show", show_thread, 0x11, 0x1000, THREAD_ATTR_USER, 0); if (t < 0) ahead = 0; else sceKernelStartThread(t, 0, 0); }
+}
+/* before something else draws on the screen: show all there is, then stand still */
+static void show_hold(int on) {
+    if (ahead <= 0) return; if (on) while ((s32)(sent - shown) > 0) sceDisplayWaitVblankStart(); hold = on; while (on && !held) sceDisplayWaitVblankStart();
+}
+/* the time the next picture stands for, in us: two vblanks, and what the screen had to wait for pictures that came too late (at most 40 ms in one go, as on the PS2) */
+u32 show_time(void) {
+    static u32 seen, debt; u32 l = n_late; debt += (l - seen) * 16683; seen = l; if (debt > 50000) debt = 50000; u32 more = debt > 6633 ? 6633 : debt; debt -= more; return 33367 + more;
+}
+/* The old way (ahead.txt 0). A switch takes effect with the next vblank. Two of them before it would leave the third buffer on screen, the one the GE gets next:
    so at most one switch per vblank. novsync.txt: only count, do not wait. */
-static u32 n_swaps, n_early; static int swap_vc = -1;
+static int swap_vc = -1;
 static void present(void *fb) {
     static int wait = -1; if (wait < 0) { SceUID o = sceIoOpen("novsync.txt", PSP_O_RDONLY, 0); wait = o < 0; if (o >= 0) sceIoClose(o); }
     n_swaps++; if ((int)sceDisplayGetVcount() == swap_vc) { n_early++; if (wait) { u32 t = sceKernelGetSystemTimeLow(); sceDisplayWaitVblankStart(); idle_us += sceKernelGetSystemTimeLow() - t; } }
@@ -651,18 +684,26 @@ void gx_end(Frame *f, Ctx *c) {
     extern volatile int wd_stop; extern void report_hang(void);
     { extern volatile int exit_asked; if (exit_asked) { exit_asked = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending: PS button\n"); sceDisplayWaitVblankStart(); finish(); } }
     if (wd_stop == 1) { wd_stop = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending between two pictures\n"); report_hang(); sceDisplayWaitVblankStart(); finish(); }
-    if (!in_frame) return; in_frame = 0; records_end(); fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
+    if (!in_frame) return;
+    {   /* brake.txt: the work of every picture of a match takes that many percent longer; the emulator then behaves like the PSP (120) */
+        static int brake = -1; if (brake < 0) { brake = 0; extern char home[]; char h[160] = {0}, b[8] = {0}; snprintf(h, sizeof h, "%s/brake.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, b, 7); sceIoClose(o); sscanf(b, "%d", &brake); } }
+        if (brake > 0 && n_draw > 300) { u32 t = sceKernelGetSystemTimeLow(), w = t - t_frame - idle_us; if (w < 200000) while (sceKernelGetSystemTimeLow() - t < w * brake / 100) ; } }
+    in_frame = 0; records_end(); fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     {   /* too much work for 30 pictures a second? Then particles and changing displays go at half rate (fast.c). load.txt: 0 never, 1 always */
         static int fix = -2; static u32 load; if (fix == -2) { fix = -1; extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/load.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); fix = t == '1'; } }
         u32 w = hist[frame_no & 63].busy; if (w > 60000) w = 60000; load += (s32)(w - load) / 8; if (load > 30500) gx_over = 1; else if (load < 26000) gx_over = 0; if (fix >= 0) gx_over = fix; n_over += gx_over; }
-    { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; fps_draw((frame_no - 1) % 3 * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % 3 * FB_SIZE)); }
-    { extern int osk_between(u32); if (osk_between(frame_no)) { swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; } }
+    { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; if (ahead < 0) show_start(); if (!ahead) { fps_draw((frame_no - 1) % NFB * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % NFB * FB_SIZE)); } }
+    { extern int osk_between(u32), osk_wanted(void); int stop = osk_wanted(); if (stop) show_hold(1); if (osk_between(frame_no)) { swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; } if (stop) show_hold(0); }
 #ifdef DRAWLOG
     draw_log_end();
 #endif
     if (n_draw) { extern void trace_picture(u32); trace_picture(n_draw); }
-    { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 60 == 0 && full >= 480 && full <= 1140) { last = full; sceDisplayWaitVblankStart(); shot(full / 60 - 7); } }
-    sceKernelDcacheWritebackAll(); ge_start = sceKernelGetSystemTimeLow(); sceGuSendList(GU_TAIL, lists[frame_no & 1], 0); frame_no++; { extern u32 pic_no; pic_no = frame_no; } t_frame = sceKernelGetSystemTimeLow();
+    { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 60 == 0 && full >= 480 && full <= 1140) { last = full; shot(full / 60 - 7); } }
+
+    sceKernelDcacheWritebackAll(); sent = frame_no; ge_start = sceKernelGetSystemTimeLow(); sceGuSendList(GU_TAIL, lists[frame_no & 1], 0); u32 mine = frame_no++; { extern u32 pic_no; pic_no = frame_no; }
+    /* far enough ahead? While loading a second thread draws too: everyone waits for his own picture, otherwise the more important one takes every free place */
+    if (ahead > 0) { u32 w = sceKernelGetSystemTimeLow(); while ((s32)(mine - shown) > ahead + 1) sceDisplayWaitVblankStart(); gate_us = sceKernelGetSystemTimeLow() - w; }
+    t_frame = sceKernelGetSystemTimeLow();
 }
 u32 gx_pictures(void) { return n_full; }
 void gx_report(void) {

@@ -12,6 +12,7 @@
 #include "boot.h"
 #define ROOM 128
 #define FB_SIZE (512 * 272 * 2)
+#define NFB 5               /* as in gfx.c */
 extern u32 node_call(u32 a, u32 b, u32 fn); extern float node_width(u32 a, u32 b, u32 fn) __asm__("node_call");
 static u32 window; static int want, have, press, wait, button;           /* window: the game's keyboard; want: open ours; have: a text is ready; press, wait: button for the game */
 static u16 before[ROOM], after[ROOM], title[] = u"Worms 4: Mayhem"; static char text[ROOM * 3];
@@ -49,7 +50,7 @@ static int keyboard(SceSize n, void *arg) {
     if (r < 0) say("keyboard: not possible, %08x\n", (unsigned)r);
     else for (;;) {
         /* the last picture of the game behind it; the buffer shown stays untouched, the two others take turns */
-        u32 back = (frame_at + 2) % 3 * FB_SIZE, to = (frame_at + at) % 3 * FB_SIZE; at ^= 1;
+        u32 back = (frame_at + NFB - 1) % NFB * FB_SIZE, to = (frame_at + at) % NFB * FB_SIZE; at ^= 1;
         sceGuStart(GU_DIRECT, list); sceGuDrawBuffer(GU_PSM_5650, (void *)to, 512); sceGuCopyImage(GU_PSM_5650, 0, 0, 480, 272, 512, (void *)(0x04000000 + back), 0, 0, 512, (void *)(0x04000000 + to)); sceGuTexSync();
         sceGuOffset(2048 - 240, 2048 - 136); sceGuViewport(2048, 2048, 480, 272); sceGuScissor(0, 0, 480, 272); sceGuEnable(GU_SCISSOR_TEST); sceGuDisable(GU_DEPTH_TEST); sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT);
         int s = sceUtilityOskGetStatus();       /* the values of the other dialogs, not those in psputility_osk.h */
@@ -60,8 +61,9 @@ static int keyboard(SceSize n, void *arg) {
     sceGeDrawSync(0); sceGeRestoreContext(&ge); released(120); return 0;
 }
 /* gfx.c, between two pictures: the GE is idle, picture n - 1 is on screen */
+int osk_wanted(void) { return want; }
 int osk_between(u32 n) {
-    if (!want) return 0; want = 0; frame_at = n % 3; have = 0; memset(after, 0, sizeof after);
+    if (!want) return 0; want = 0; frame_at = n % NFB; have = 0; memset(after, 0, sizeof after);
     const char *old = (const char *)G(window + 208); if (!old || !*old) old = (const char *)G(window + 212);
     from_utf8(old ? old : "", before, ROOM); u32 field = G(window + 176); digits = G(window + 220) & 255; chars = field ? G(field + 36) : 0; if (digits) chars = 9; if (chars < 1 || chars > ROOM - 1) chars = 32;
     u32 t = sceKernelGetSystemTimeLow(); SceUID th = sceKernelCreateThread("keyboard", keyboard, 0x18, 0x4000, PSP_THREAD_ATTR_USER, 0); if (th < 0) return 0;

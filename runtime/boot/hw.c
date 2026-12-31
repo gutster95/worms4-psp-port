@@ -36,4 +36,5 @@ static int hw_thread(SceSize n, void *a) {
     return 0;
 }
 void hw_start(void) { SceUID t = sceKernelCreateThread("hw", hw_thread, 0x18, 0x8000, THREAD_ATTR_USER | THREAD_ATTR_VFPU, 0); sceKernelStartThread(t, 0, 0); }
-void hw_wait_vblank(void) { extern u32 idle_us; u32 t = sceKernelGetSystemTimeLow(), v = hw_vblanks; while (v == hw_vblanks) sceDisplayWaitVblankStart(), sceKernelDelayThread(300); idle_us += sceKernelGetSystemTimeLow() - t; }
+/* One vblank, never two: the game waits for an even field when it starts (2d5e10), and two at a time are always odd ones. */
+void hw_wait_vblank(void) { extern u32 idle_us; u32 t = sceKernelGetSystemTimeLow(), v = hw_vblanks; if (v == hw_vblanks) sceDisplayWaitVblankStart(); while (v == hw_vblanks) sceKernelDelayThread(200); idle_us += sceKernelGetSystemTimeLow() - t; }
