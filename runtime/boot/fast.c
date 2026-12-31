@@ -214,7 +214,7 @@ void n_mul33(float *o, const float *a, const float *b) {
 }
 /* Things that would be only a few pixels large are left out (a cut, the original draws them): radius in pixels below tiny_px.
    Only the view with perspective; an empty sphere or a radius of 0 (emitters) never counts as small. tiny.txt sets another limit, 0 = off. */
-/* With too much work the limits of scenery and world grow, slowly so that nothing blinks, to twice as much, and shrink again (gx_end in gfx.c). */
+/* With too much work the limit of the scenery grows, slowly so that nothing blinks, and shrinks again (gx_end in gfx.c). Never the world's (part 8): crates and the worms' hats would vanish. */
 float tiny_grow = 1;
 float tiny_px = 10; static float tiny_part[16] = {[4] = 16, [8] = 10};      /* In a match the scenery (part 4) may lose more, mines and crates (part 8) stay visible longer. tinypart.txt: "part limit part limit ...": other limits for single parts of the picture (4 landscape, 8 world) */
 u32 tiny_hist[8], tiny_n;
@@ -663,8 +663,12 @@ void parts_report(void) { say("empty groups: %u left out; land: %u blocks, %u in
    the game may have freed them (then their table of functions is another one). slow.txt with 436ba0: no rests.
    Too much work (gx_over): those that change are visited in every 2nd picture. */
 u32 n_part_rests, n_part_lost, n_part_first, part_now; static u32 ground_pic;          /* the last picture with a landscape (part 4): only a match has rests, not the menus */
-static u32 half_not;                                         /* parts that never go at half rate, a bit each */
-static inline int part_rests(u32 i) { return parts && i < NPART && pic_no - ground_pic <= 1 && parts[i].ok && (parts[i].still >= 2 ? (pic_no + i) & 3 : gx_over && !(half_not >> i & 1) && parts[i].seen == pic_no - 1); }
+/* After a cut of the camera the notes hold the matrices of the old view: arrows and labels stood in the wrong place for one to three pictures. So nobody rests in that picture. */
+static u32 cut_pic; static float cut_z[3];
+static void look_for_cut(const float *m) {                    /* m: the matrix of the view of part 4, the landscape */
+    float x = m[2], y = m[6], z = m[10]; if (x * cut_z[0] + y * cut_z[1] + z * cut_z[2] < 0.97f) cut_pic = pic_no; cut_z[0] = x; cut_z[1] = y; cut_z[2] = z;
+}
+static inline int part_rests(u32 i) { return parts && i < NPART && pic_no - ground_pic <= 1 && cut_pic != pic_no && parts[i].ok && (parts[i].still >= 2 ? (pic_no + i) & 3 : gx_over && parts[i].seen == pic_no - 1); }
 int part_waits(u32 i) { return part_rests(i); }
 /* The number of an entry's projection is given anew in every picture, in the order of the visits: the notes hold the matrix, its number is looked for. -1: it is not known in this
    picture yet, a visit makes it known (before that was seen, resting displays were drawn with a wrong projection and flickered). */
@@ -691,11 +695,13 @@ int hud_off, hud_only; static u32 part_of(u32 root) { static u32 known[128], las
 u32 n_scene(u32 s, u32 root) {
     u32 part = part_of(root); if (part >= 16 && hud_off && (!hud_only || part == (u32)hud_only) && pic_no >= (u32)hud_off) return 0;
     W32(s, 20) = node_call(s, 0, VT(s, 20)); u32 k = node_call(s, 0, VT(s, 44)); W32(s, 28) = node_call(k, 0, VT(k, 40));
-    u32 r = node_call(s, root, VT(s, 28)); if ((s32)r < 0) return r; r = visit(s + 4, root, *(u32 **)(s + 28)); node_call(s, root, VT(s, 32)); return r;
+    u32 r = node_call(s, root, VT(s, 28)); if ((s32)r < 0) return r;
+    if (part == 4 && VT(s, 116) == 0x433530 + D && W32(s, 56)) look_for_cut(*(const float **)(s + 56));
+    r = visit(s + 4, root, *(u32 **)(s + 28)); node_call(s, root, VT(s, 32)); return r;
 }
 u32 n_balls(u32 s, u32 root) { if (part_rests(part_of(root) - FIRST_PART)) return 0; return n_scene(s, root); }                /* 42e180 */
 u32 n_view(u32 s, u32 root) {                                  /* 436ba0 */
-    u32 part = part_of(root); if (part < 16 && tiny_part[part] > 0 && ground_pic + 2 > pic_no) { float px = tiny_px, own = tiny_part[part]; tiny_px = own * tiny_grow; tiny_part[part] = 0; u32 r = n_view(s, root); tiny_part[part] = own; tiny_px = px; return r; }
+    u32 part = part_of(root); if (part < 16 && tiny_part[part] > 0 && ground_pic + 2 > pic_no) { float px = tiny_px, own = tiny_part[part]; tiny_px = part == 4 ? own * tiny_grow : own; tiny_part[part] = 0; u32 r = n_view(s, root); tiny_part[part] = own; tiny_px = px; return r; }
     if (part == 4) { u32 at = n_queued, r = n_scene(s, root); if (n_queued != at) { static int first; if (!first++ && parts) for (int i = 0; i < NPART; i++) { Part *p = parts + i; p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } ground_pic = pic_no; } return r; }
     if (part < FIRST_PART || part >= FIRST_PART + NPART) return n_scene(s, root);
     if (!parts) { extern void *gx_memory(u32); parts = gx_memory(NPART * sizeof *parts); if (!parts) return n_scene(s, root); memset(parts, 0, NPART * sizeof *parts); } Part *p = parts + part - FIRST_PART;

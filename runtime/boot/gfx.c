@@ -357,6 +357,15 @@ typedef struct { u32 key[8], lit, count, first, made; float scale[3]; u32 pad; }
 #define NSTRIP 3072
 static Geo *geos; static Strip *strips; static u32 n_strips, n_fastdraw, n_slowgeo; int quads_off; static int rec_n = -1; static Strip rec[16]; static float rec_scale[3];
 static void geo_clear(void) { if (geos) memset(geos, 0, NGEO * sizeof *geos); n_strips = 0; }
+/* No room for more strips: records of this picture point at the ones there, so nothing may move before the next picture begins (before that was seen, land and sky had holes for
+   one picture). Then what is still in use moves together, the rest is dropped. */
+static int geo_full; static u32 n_packs;
+static void geo_pack(void) {
+    u16 *at = (u16 *)(strips + NSTRIP); memset(at, 0, NSTRIP * sizeof *at); u32 to = 0; geo_full = 0; n_packs++;
+    for (u32 i = 0; i < NGEO; i++) { Geo *k = geos + i; if (!k->key[0]) continue; if (!k->count || frame_no - k->made > 32) memset(k, 0, sizeof *k); else at[k->first] = i + 1; }
+    for (u32 f = 0; f < NSTRIP; f++) if (at[f]) { Geo *k = geos + at[f] - 1; if (to != f) memmove(strips + to, strips + f, k->count * sizeof *strips); k->first = to; to += k->count; }
+    n_strips = to; if (to > NSTRIP * 7 / 8) geo_clear(); sceKernelDcacheWritebackRange(strips, NSTRIP * sizeof *strips);
+}
 static void rec_add(const Kept *k, u32 type, float sx, float sy, float sz, int quad) {
     if (rec_n >= 16 || k->changes > 3 || (quad && (!quads_made || k->n > 8192))) { rec_n = 17; return; } Strip *b = rec + rec_n++; b->v = k->v; b->n = quad ? GU_TRIANGLES << 16 | k->n / 4 * 6 : GU_TRIANGLE_STRIP << 16 | k->n; b->type = quad ? type | GU_INDEX_16BIT : type; b->index = quad ? (u32)same : 0; rec_scale[0] = sx; rec_scale[1] = sy; rec_scale[2] = sz;
     for (int i = 0; i < 3; i++) { b->c[i] = (k->lo[i] + k->hi[i]) * 0.5f; b->e[i] = k->hi[i] - b->c[i]; } b->c[3] = 1; b->e[3] = 0;
@@ -378,7 +387,7 @@ u32 n_shape(u32 vis, u32 shape) {                              /* 3cabc0(visitor
     const u32 key[8] = {g, w[16], w[17], w[18], w[19], w[20], w[21], h == h_geo ? w[23] : ~0u}; u32 d = k->lit ^ lit; for (int a = 0; a < 8; a++) d |= key[a] ^ k->key[a];
     if (d || !k->count || (!((frame_no + i) & 31) && k->made != frame_no) || frame_no - k->made > 32) {
         n_slowgeo++; rec_n = 0; node_call(vis, g, h); int n = rec_n; rec_n = -1; if (n != (h == h_geo ? (int)w[21] : 1) || !n || n > 16) { if (!d) k->count = 0; return 0; }
-        u32 first = !d && k->count == n ? k->first : n_strips; if (first == n_strips) { if (n_strips + n > NSTRIP) { geo_clear(); first = 0; } n_strips = first + n; }
+        u32 first = !d && k->count == n ? k->first : n_strips; if (first == n_strips) { if (n_strips + n > NSTRIP) { geo_full = 1; if (!d) k->count = 0; return 0; } n_strips = first + n; }
         memcpy(k->key, key, 32); k->lit = lit; k->count = n; k->first = first; k->made = frame_no; k->pad = (rec[0].type & GU_NORMAL_8BIT) != 0; memcpy(k->scale, rec_scale, 12);
         if (memcmp(strips + first, rec, n * sizeof *rec)) { memcpy(strips + first, rec, n * sizeof *rec); if (me_on) { sceKernelDcacheWritebackRange(strips + first, n * sizeof *rec); record(R_FORGET, 1, 0); } } return 0;
     }
@@ -600,9 +609,11 @@ void gx_begin(Frame *f, Ctx *c) {
     { static int once; if (!once++) dbl_test(); }
 #endif
     if (!started) { started = 1; for (int i = 0; i < 2; i++) { lists[i] = gx_alloc(LIST_BYTES); pools[i] = gx_alloc(POOL_BYTES); if (!lists[i] || !pools[i]) { say("no memory for the lists\n"); finish(); } streams[i] = gx_alloc(STREAM_BYTES); outs[i] = gx_alloc(OUT_BYTES); state_mem[i] = gx_alloc(STATE_BYTES); if (!streams[i] || !outs[i] || !state_mem[i]) { say("no memory for the records\n"); finish(); } }
-        if (me_check) { check_mem = gx_alloc(OUT_BYTES); say("check of the Media Engine: %s\n", check_mem ? "on" : "no memory"); } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES + SKIN_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); geos = gx_alloc(NGEO * sizeof *geos); strips = gx_alloc(NSTRIP * sizeof *strips); if (!strips) geos = 0; geo_clear(); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
+        if (me_check) { check_mem = gx_alloc(OUT_BYTES); say("check of the Media Engine: %s\n", check_mem ? "on" : "no memory"); } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES + SKIN_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); geos = gx_alloc(NGEO * sizeof *geos); strips = gx_alloc(NSTRIP * (sizeof *strips + 2));       /* and behind them the table of geo_pack */
+         if (!strips) geos = 0; geo_clear(); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
         sceGuInit(); sceGuSetCallback(GU_CALLBACK_FINISH, ge_done); sceGuStart(GU_DIRECT, lists[0]); sceGuDispBuffer(W, H, 0, 512); sceGuFinish(); sceGuSync(0, 0); sceGuDisplay(GU_TRUE); }
     fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_matrix = 0; light_list[0] = light_list[1] = 0;
+    if (geo_full) geo_pack();
     if (cache_full) { sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); if (skins) memset(skins, 0, NSKIN * sizeof *skins); skin_n = 0; cache_full = 0; n_flush++; }
     sceGuStart(GU_SEND, lists[frame_no & 1]); sceGuDrawBuffer(GU_PSM_5650, (void *)(frame_no % NFB * FB_SIZE), 512); sceGuDepthBuffer((void *)(NFB * FB_SIZE), 512);
     sceGuOffset(2048 - W / 2, 2048 - H / 2); sceGuViewport(2048, 2048, W, H); sceGuDepthRange(65535, 0); sceGuScissor(0, 0, W, H); sceGuEnable(GU_SCISSOR_TEST); sceGuEnable(GU_CLIP_PLANES); sceGuEnable(GU_BLEND); sceGuEnable(GU_DITHER); { static const ScePspIMatrix4 dm = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}}; sceGuSetDither(&dm); } sceGuShadeModel(GU_SMOOTH);
@@ -692,9 +703,9 @@ void gx_end(Frame *f, Ctx *c) {
     {   /* too much work for 30 pictures a second? Then particles and changing displays go at half rate (fast.c). load.txt: 0 never, 1 always */
         static int fix = -2; static u32 load; if (fix == -2) { fix = -1; extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/load.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); fix = t == '1'; } }
         u32 w = hist[frame_no & 63].busy; if (w > 60000) w = 60000; busy_us = w; load += (s32)(w - load) / 8; if (load > 30500) gx_over = 1; else if (load < 26000) gx_over = 0; if (gx_over && load > 34000) gx_over = 2; else if (gx_over == 2 && load < 31500) gx_over = 1;
-        if (hist[frame_no & 63].busy > 500000) load = 40000, gx_over = 2, tiny_grow = 2.5f;       /* the picture a map was loaded in: the next ones are dear, everything is new */
+        if (hist[frame_no & 63].busy > 500000) load = 40000, gx_over = 2, tiny_grow = 2;       /* the picture a map was loaded in: the next ones are dear, everything is new */
         if (fix >= 0) gx_over = fix; n_over += !!gx_over;
-        float g = tiny_grow, top = gx_over == 2 ? 3 : 2; if (gx_over == 2 && g < top) g += 0.08f; else if (g > top) g -= 0.02f; else if (fix >= 0 ? fix : load > 29500) g += 0.02f; else if (fix >= 0 || load < 26000) g -= 0.01f; tiny_grow = g < 1 ? 1 : g > 3 ? 3 : g; }
+        float g = tiny_grow, top = gx_over == 2 ? 2.4f : 2; if (gx_over == 2 && g < top) g += 0.08f; else if (g > top) g -= 0.02f; else if (fix >= 0 ? fix : load > 29500) g += 0.02f; else if (fix >= 0 || load < 26000) g -= 0.01f; tiny_grow = g < 1 ? 1 : g; }
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; if (ahead < 0) show_start(); if (!ahead) { fps_draw((frame_no - 1) % NFB * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % NFB * FB_SIZE)); } }
     { extern int osk_between(u32), osk_wanted(void); int stop = osk_wanted(); if (stop) show_hold(1); if (osk_between(frame_no)) { swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; } if (stop) show_hold(0); }
 #ifdef DRAWLOG
@@ -726,6 +737,6 @@ void gx_report(void) {
     say("switches of the picture: %u, %u of them in the same vblank as the one before\n", (unsigned)n_swaps, (unsigned)n_early);
     say("runs: %u with %u shapes, %u shapes one by one\n", (unsigned)n_runs, (unsigned)n_run_shapes, (unsigned)n_run_not);
     say("lights: %u, %u of them worked out\n", (unsigned)n_lights_in, (unsigned)n_lights_out);
-    { extern u32 n_emitters, n_emitters_saved; say("emitters: %u turns, %u left out\n", (unsigned)n_emitters, (unsigned)n_emitters_saved); } say("shapes on the short way: %u draws, %u geometries on the long way, %u strips\n", (unsigned)n_fastdraw, (unsigned)n_slowgeo, (unsigned)n_strips); say("fast textures: %u made, %u bytes\n", (unsigned)n_fast, (unsigned)tex_fast_bytes); say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes, %u without a place, %u sweeps\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n, (unsigned)n_nokeep, (unsigned)n_sweeps);
+    { extern u32 n_emitters, n_emitters_saved; say("emitters: %u turns, %u left out\n", (unsigned)n_emitters, (unsigned)n_emitters_saved); } say("shapes on the short way: %u draws, %u geometries on the long way, %u strips, made room %u times\n", (unsigned)n_fastdraw, (unsigned)n_slowgeo, (unsigned)n_strips, (unsigned)n_packs); say("fast textures: %u made, %u bytes\n", (unsigned)n_fast, (unsigned)tex_fast_bytes); say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes, %u without a place, %u sweeps\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n, (unsigned)n_nokeep, (unsigned)n_sweeps);
     for (u32 i = frame_no > 20 ? frame_no - 20 : 0; i + 1 < frame_no; i++) say("  picture %u: %u us since the last one, busy %u us, GE %u us, %u draws, %u vertices\n", (unsigned)i, (unsigned)hist[i & 63].cpu, (unsigned)hist[i & 63].busy, (unsigned)hist[i & 63].ge, (unsigned)hist[i & 63].draws, (unsigned)hist[i & 63].verts);
 }

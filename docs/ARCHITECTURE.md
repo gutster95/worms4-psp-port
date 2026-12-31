@@ -67,8 +67,12 @@ long picture (an explosion, a crater) uses up the stock and is not seen. Price: 
 
 ### Too much work
 `gx_over` is set above 30.5 ms of work on average and cleared below 26 ms (`load.txt`: 0 never, 1 always). Then these get fewer turns: particle emitters, displays that change, the light on
-the land after an explosion, the computer player's walk map, the shapes of the land around craters. The size below which scenery and world objects are
-not drawn grows slowly to twice as much above 29.5 ms (`tiny_grow`: 16 -> 32 and 10 -> 20 pixels) and shrinks again below 26. The computer player plans in the time the last picture had left (1 to 7 ms).
+the land after an explosion, the computer player's walk map, the shapes of the land around craters. Above 34 ms (`gx_over` 2) craters wait longer still.
+The size below which scenery (part 4) is not drawn grows slowly above 29.5 ms, to twice, on level 2 to 2.4 times (`tiny_grow`: 16 -> 32 or 38 pixels), and shrinks again below 26. World objects (part 8)
+keep their 10 pixels: with them crates, the worms' hats and battlements vanished. The computer player plans in the time the last picture had left (1 to 7 ms).
+
+In the picture of a cut of the camera no part rests (`look_for_cut`), its notes hold matrices of the old view. The table of strips (`strips`) is only tidied between two pictures (`geo_pack`):
+records of the current one point into it.
 
 ### Savegames, keyboard
 `save.c` stands in for Sony's memory card library: one card in memory with one file, kept as a PSP savegame through the utility. `osk.c` patches two calls of the game's keyboard and brings up the PSP's.

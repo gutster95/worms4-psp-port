@@ -285,3 +285,22 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * Speed of the game: it passes the time the pictures are shown, not a fixed step. Measured without `seed.txt` at 27.6 pictures a second: 10,873 ms of game time in 10,879 ms. The cap was
   40 ms a picture (slower below 25 a second), now 50 (20 a second). After that every 100 pictures of the match within 20 ms of real time.
 * Left: the big explosion (two seconds at 38-40 ms, 25 to 27 pictures a second) and the first second after loading.
+
+## Explosions and loading, on the PSP (444 MHz)
+
+* `gx_over` has a second level above 34 ms: crater pieces every 6th picture instead of 4th, and the limit for tiny scenery grows faster and to 2.4 times. It is also set for the first pictures after loading.
+* Withdrawn: the grown limit for world objects as well (up to three times). It gave 36 / 35 ms in the two worst seconds of the explosion and 31 ms on the plateau, but crates, the worms' hats and
+  battlements vanished. The better figures of the section above rest on it. Without: explosion 44 / 42 ms (23 to 24 pictures a second), plateau about 35 ms (28 to 29).
+* Holes in land and sky for a single picture (found with `brake.txt` 150): the table of strips was full and was refilled from the start in the middle of a picture, while records of the same picture still
+  pointed at it. Now it is tidied before the next picture (`geo_pack`), and what is in use stays. Checked on the very same run: the hole is gone.
+* Arrows and labels stood in the old place for one to three pictures after a cut of the camera, because their parts rested. Nobody rests in the picture of a cut.
+* 6 KB more in our program's own data cost 0.55 s of loading on the PSP (StormTheCastle: 7.42 and 7.45 s against 6.90 s): where data lies matters. The table of `geo_pack` is in graphics memory.
+* Loading is another picture on the PSP than in PPSSPP: meshes of the land 2.2 s, reads of the sound library 1.1 s, light and textures 0.6 s, creating objects 0.6 s, light on the land 0.3 s.
+* The sound library reads 16 to 64 bytes at a time, and each file is looked for in the directory of the image, sector by sector. Every such read took milliseconds. Now 32 KB are read at once and two
+  such blocks kept (`read_part`): 1.09 -> 0.20 s. They lie in the graphics memory: our program itself has no room to grow (96 KB more: "no memory" at the start).
+* Strips of the land's triangles (264ee0, 265238, 265408, 2649e8, 264520) in C: meshes 2.18 -> 1.95 s; craters use the same code. Compared with `EXTRA=-DSTRIPCHECK`: 1490 checks equal, after that the
+  same pieces come in another order (the nearest crater first), each with as many points and places.
+* The loading screen (thread 3d25b8) drew each of its four pictures four times; now once. Only 0.1 to 0.2 s, its pictures are cheap.
+* Together: StormTheCastle 7.87 -> 6.90 s, ReSubmission 7.42 -> 6.34 s (best builds in between: 6.55 and 6.08 s; the difference is where code and data lie).
+* Tried in vain: `kids.txt` on 3bbb58, 1eeac8, 1ed9d8 and 3b9d40 at once stops the PSP while loading (twice; PPSSPP does not). Without stop watches five loads in a row went well.
+* Next for loading: cells (1a12a8) 0.54 s, 197058 0.24 s, 1ed9d8 0.54 s.
