@@ -894,6 +894,17 @@ int carve_hook(void) {
     (void)b; return 1;
 }
 
+/* ---------- work an explosion leaves behind ----------
+   Three jobs work off what it has changed, a little in each step. None of it has to be done at once, so with too much work (gx_over) they get less often a turn.
+   1c8c60: the light on the ground (rays to the sun, ten a turn): every 40 ms instead of 20, under load every 200. 11aee8: the computer player's map of the places
+   where a worm can stand: 40 instead of 10 ms under load. 1eb9a0: the shapes of the land around a crater, one piece a picture: every 2nd picture under load. */
+u32 n_shade_land(u32 me) { static u32 h; if (!h) h = hot_addr(0x1c3ba8); node_call(me, 0, h); return gx_over ? 200 : 40; }
+u32 n_places(u32 me) {
+    static u32 busy, h; if (!busy) { busy = hot_addr(0x18a300); h = hot_addr(0x118a40); }
+    if (node_call(me, 0, busy) || W32(me, 76) == W32(me, 80)) return 10; node_call(me, 0, h); return gx_over ? 40 : 10;
+}
+u32 n_craters(void) { static u32 h; if (!h) h = hot_addr(0x1b21f8); if (gx_over && pic_no & 1) return 0; node_call(1, 10, h); return 0; }
+
 /* 1df4f0: a ray (start, step) through objects and landscape; result: how far (805a34, 1001: nothing hit) and where (9874b8).
    The camera (217478, 2188b8) sends 8 rays, 4 times a picture, all but the same ones: one that was free in this picture and has moved less than
    4 units still is, and one shorter than 0.01 hits nothing. Hits are always computed. rays.txt next to the program: all rays. */
