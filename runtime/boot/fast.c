@@ -824,13 +824,38 @@ u32 n_jumps(u32 me) {
         if (walk && walk_n) { char s[160]; snprintf(s, sizeof s, "%s/walk", home); sceIoMkdir(s, 0777); walk_name(s, sizeof s); SceUID f = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); if (f >= 0) { sceIoWrite(f, walk, walk_at * sizeof *walk); sceIoClose(f); } }
         if (walk) sceKernelVolatileMemUnlock(0); walk = 0; walk_on = 0;
     }
+#ifdef JUMPCHECK
+    extern void say(const char *, ...); u32 t = sceKernelGetSystemTimeLow(), r = node_call(me, 0, 0x119a70 + D); t = sceKernelGetSystemTimeLow() - t;
+    for (int i = 0; i < 2; i++) { u32 n = W32(me, 56 + 4 * i), e = W32(me, 64 + 4 * i), h = 2166136261u, set = 0; for (u32 k = 0; k < n * n; k++, e += 12) { u32 v[3] = {B8(e, 0), W32(e, 4), W32(e, 8)}; set += v[0]; h = sum(h, v, 3); } say("JUMPCHECK jump %d: %u x %u cells, %u reached, sum %08x, %u us for both\n", i, (unsigned)n, (unsigned)n, (unsigned)set, (unsigned)h, (unsigned)t); }
+    return r;
+#endif
     return node_call(me, 0, 0x119a70 + D);
 }
+/* Inside 119a70: which cells a jump crosses between two steps of time (c0 to c1 away from its start) and how high. The original took a root and a division for every cell in every step;
+   here the distances are kept and only cells in the ring between c0 and c1 are looked at. (a - c0) / (c1 - c0) <= 1 is the same as a - c0 <= c1 - c0, also when rounded. */
+#define JUMPN 64
+void n_jump_step(u32 dim, u32 sp, int n, u32 kind, u32 me, u32 from, float y1, float h0, float low, float h1) {
+    static float away[JUMPN * JUMPN], size; static int have; float cell = *(float *)(me + 108), c0 = *(float *)(from + dim), den = *(float *)(sp + 96 + dim) - c0; u32 tab = W32(W32(sp, 212), kind);
+    if (n <= JUMPN && (have != n || size != cell)) { have = n; size = cell; for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) away[y * n + x] = __builtin_sqrtf((float)(x * x + y * y)) * cell; }
+    for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
+        float d = n <= JUMPN ? away[y * n + x] : __builtin_sqrtf((float)(x * x + y * y)) * cell, a = d - c0;
+        if (den > 0) { if (!(a > 0)) continue; if (a > den) break; } else if (!(a < 0 && a >= den)) continue;
+        float t = a / den, h = h0 * (1.0f - t) + h1 * t, top = d + d; if (!(t > 0)) continue; u32 e = tab + 12 * (x * n + y);
+        if (y1 <= 0) B8(e, 0) = 1; if (top < h) h = top; if (h < low) h = low; if (*(float *)(e + 4) < h) *(float *)(e + 4) = h; if (h < *(float *)(e + 8)) *(float *)(e + 8) = h;
+    }
+}
+asm(".set push\n.set noreorder\n.globl jump_site\njump_site:\n move $5, $sp\n addiu $sp, $sp, -32\n swc1 $f5, 0($sp)\n swc1 $f6, 4($sp)\n swc1 $f7, 8($sp)\n swc1 $f8, 12($sp)\n swc1 $f9, 16($sp)\n"
+    " move $6, $18\n move $7, $22\n move $8, $23\n move $9, $30\n mov.s $f12, $f7\n mov.s $f13, $f8\n mov.s $f14, $f22\n jal n_jump_step\n mov.s $f15, $f23\n"
+    " lwc1 $f5, 0($sp)\n lwc1 $f6, 4($sp)\n lwc1 $f7, 8($sp)\n lwc1 $f8, 12($sp)\n lwc1 $f9, 16($sp)\n lui $2, 0x0891\n ori $2, $2, 0xa194\n jr $2\n addiu $sp, $sp, 32\n.set pop\n");      /* 11a194 + D */
 /* the three calls inside 117650 and 1181d8 are led here; 0 if the code is another one than expected */
 int walk_hook(void) {
     static const struct { u32 at, to; } c[3] = {{0x118490, 0x1186d0}, {0x11796c, 0x118a40}, {0x117984, 0x119a70}}; const u32 fn[3] = {(u32)n_cell, (u32)n_fill, (u32)n_jumps};
     for (int i = 0; i < 3; i++) if (G32(c[i].at) != (3u << 26 | ((c[i].to + D) >> 2 & 0x3ffffff))) return 0;
-    for (int i = 0; i < 3; i++) G32(c[i].at) = 3u << 26 | (fn[i] >> 2 & 0x3ffffff); return 1;
+    for (int i = 0; i < 3; i++) G32(c[i].at) = 3u << 26 | (fn[i] >> 2 & 0x3ffffff);
+#ifndef OLDJUMPS
+    extern void jump_site(void); if (G32(0x11a048) != 0x8fb100e4) return 0; G32(0x11a048) = 3u << 26 | ((u32)jump_site >> 2 & 0x3ffffff);
+#endif
+    return 1;
 }
 
 /* ---------- the land as a grid of cells (marching cubes) ----------
