@@ -343,6 +343,15 @@ u32 n_figure(u32 me, float dt) {
     u32 out[16] __attribute__((aligned(16))); a = W32(me, 196); node_call(a, (u32)out, VT(a, 44)); return 0;
 }
 
+/* 22ec10(emitter, time): moves all particles of an emitter, about 55 a picture on StormTheCastle. It works with the time since its last turn (+40), so emitters whose
+   particles were drawn outside the view (gfx.c, particles_unseen) get a turn every 4th picture only. Entered through its table of functions (emitter_hook). */
+extern int particles_unseen(u32 set); u32 n_emitters, n_emitters_saved; static u32 h_emitter;
+static u32 n_emitter(u32 me, u32 time) {
+    u32 ob = W32(me, 292), dt = time - W32(me, 40); n_emitters++;
+    if (ob && W32(me, 36) && W32(me, 56) && dt < 140) { u32 mesh = W32(ob, 168), set = mesh ? W32(mesh, 52) : 0; if (set && particles_unseen(set)) { n_emitters_saved++; return 0; } }
+    return node_call(me, time, h_emitter);
+}
+void emitter_hook(void) { u32 *t = (u32 *)(0x704fc0 + D); h_emitter = *t; if (h_emitter == hot_addr(0x22ec10) || h_emitter == 0x22ec10 + D) *t = (u32)n_emitter; else say("emitters: other table than expected, left as it is\n"); }
 /* 2d36d8(task, time): the camera. The original moves it twice in every step of the logic, each time by 0.02 s, so four times in a picture. Here once by 0.04 s:
    the constant is changed in the code of 145110 (camera_step), whose smoothing takes it as a parameter. */
 static u32 h_camera;

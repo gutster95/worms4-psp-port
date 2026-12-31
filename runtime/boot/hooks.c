@@ -354,6 +354,7 @@ void hooks_install(void) {
     for (unsigned i = 0; i < sizeof quick / sizeof *quick && !(slow >= 0 && !left[0]); i++) { char h[12]; snprintf(h, sizeof h, "%x", (unsigned)quick[i].a); if (strstr(left, h) || strstr(left, "quick")) { say("left out: %s\n", h); continue; }
         if (quick[i].a == 0x2d36d8) { extern int camera_step(void); if (!camera_step()) { say("camera: other code than expected, left as it is\n"); continue; } }
         u32 *t = (u32 *)(quick[i].a + D); t[0] = 2u << 26 | ((u32)quick[i].to >> 2 & 0x3ffffff); t[1] = 0; }
+    if (!(slow >= 0 && !left[0]) && !strstr(left, "22ec10")) { extern void emitter_hook(void); emitter_hook(); }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "4f4bf0")) {      /* malloc: only the search in its middle is replaced */
         extern void best_fit(void); extern u32 best_fit_back; u32 *t = (u32 *)(0x4f4bf0 + 0x108 + D);
         if (t[0] == 0x8d050000 && t[1] == 0x8ca20000 && t[27] == 0x809021) { best_fit_back = (u32)(t + 27); t[0] = 2u << 26 | ((u32)best_fit >> 2 & 0x3ffffff); t[1] = 0; } else say("malloc: other code than expected, left as it is\n");

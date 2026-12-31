@@ -202,3 +202,6 @@
 * Flying objects and rays against a piece of the land (1e4700, 1e5690, both with 1e3ec8) in C, `flight`, `straight` and `point_in` in fast.c. `EXTRA=-DCOLCHECK` runs original and C
   one after the other and compares all they write: 540,000 calls on the PSP and in PPSSPP, none differs. 38.3 -> 37.7 ms.
 * 1f0f90 compares every piece of the land with every other one while a level loads: about 5 s of the loading time on StormTheCastle. Not yet rewritten.
+* Particle emitters (22ec10, 55 a picture on StormTheCastle) whose particles are outside the view get a turn every 4th picture only (`n_emitter`): 3.1 -> 2.6 ms for the function itself. The whole
+  picture does not show it (37.7 and 37.9 ms, one run each): other random numbers, so other worms. Phases there, over 550 draws, 37 ms: logic 18.5 (scheduler 7.2, of that the camera 3.4; emitters 2.6),
+  drawing 7.8, visibility 4.6, spheres 2.2, figures 2.0.
