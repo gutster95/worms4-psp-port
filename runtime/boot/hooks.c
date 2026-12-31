@@ -355,6 +355,12 @@ void hooks_install(void) {
         if (quick[i].a == 0x2d36d8) { extern int camera_step(void); if (!camera_step()) { say("camera: other code than expected, left as it is\n"); continue; } }
         u32 *t = (u32 *)(quick[i].a + D); t[0] = 2u << 26 | ((u32)quick[i].to >> 2 & 0x3ffffff); t[1] = 0; }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "1f0f90")) { extern void n_shade(void); extern u32 shade_old[2]; u32 *t = (u32 *)(0x01f0f90 + D); shade_old[0] = t[0]; shade_old[1] = t[1]; t[0] = 2u << 26 | ((u32)n_shade >> 2 & 0x3ffffff); t[1] = 0; }
+    {   /* the memory card library: save.c (addresses with a leading 0: these functions are not moved, see relayout.py) */
+        extern void mc_slots(void), mc_info(void), mc_open(void), mc_mkdir(void), mc_close(void), mc_seek(void), mc_read(void), mc_write(void), mc_flush(void), mc_format(void), mc_sync(void);
+        static const struct { u32 a; void *to; } mc[] = { {0x0542c80, mc_slots}, {0x0543518, mc_info}, {0x0542d40, mc_open}, {0x0542e78, mc_mkdir}, {0x0542eb0, mc_close}, {0x0542f68, mc_seek}, {0x05430d0, mc_read}, {0x05431f0, mc_write},
+            {0x0543bc0, mc_flush}, {0x05439d0, mc_format}, {0x05433e0, mc_sync} };
+        if (!strstr(left, "nocard")) for (unsigned i = 0; i < sizeof mc / sizeof *mc; i++) { u32 *t = (u32 *)(mc[i].a + D); t[0] = 2u << 26 | ((u32)mc[i].to >> 2 & 0x3ffffff); t[1] = 0; }
+    }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "walk")) { extern int walk_hook(void); if (!walk_hook()) say("walk map: other code than expected, left as it is\n"); }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "22ec10")) { extern void emitter_hook(void); emitter_hook(); }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "4f4bf0")) {      /* malloc: only the search in its middle is replaced */

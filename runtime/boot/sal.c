@@ -57,7 +57,8 @@ static int player(SceSize n, void *a) {
     return 0;
 }
 void snd_start(void) {
-    if (spu_mem) return; void *m = 0; int size = 0, r = sceKernelVolatileMemLock(0, &m, &size); if (r < 0) { SceUID b = sceKernelAllocPartitionMemory(2, "spu", PSP_SMEM_High, SPU_SIZE, 0); m = b < 0 ? 0 : sceKernelGetBlockHeadAddr(b); }
+    if (spu_mem) return; void *m = 0; int size = SPU_SIZE, r = sceKernelAllocPartitionMemory(2, "spu", PSP_SMEM_High, SPU_SIZE + 64, 0);      /* not the volatile 4 MB: the PSP's own dialogs (savegames, keyboard) hang without them */
+    if (r >= 0) m = (void *)(((u32)sceKernelGetBlockHeadAddr(r) + 63) & ~63u);
     say("sound memory: %x, %p, %x bytes\n", r, m, size); if (!m) { snd_quiet = 1; return; } memset(m, 0, SPU_SIZE); sceKernelDcacheWritebackInvalidateRange(m, SPU_SIZE); spu_mem = (u32)m;
     iso = sceIoOpen("disc/disc.iso", PSP_O_RDONLY, 0); rec = sceIoOpen("snddump.txt", PSP_O_RDONLY, 0); if (rec >= 0) { sceIoClose(rec); rec = sceIoOpen("sound.raw", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); }
     sceKernelDcacheWritebackInvalidateRange(&snd_shared, sizeof snd_shared); wake = sceKernelCreateSema("snd", 0, 0, 1, 0);

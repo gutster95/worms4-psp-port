@@ -214,3 +214,12 @@
 * Since the emitter change the menu uses up other random numbers: seed 1234 now picks WormwigsBigRigJig instead of RiverBoatHarbour. For comparisons name the map (`map.txt`), or put 22ec10 into `slow.txt`:
   then the old reference pictures come out again.
 * Profiles need the symbols of the very program that ran: `build/w4boot.nm` is written by `promote.sh`, not by a plain copy.
+
+## Savegames
+* The game's nine functions of Sony's card library are replaced by `runtime/boot/save.c` (`slow.txt` with `nocard`: no card, as before): one card in slot 1 with the game's one file (always 128 KB), kept in memory.
+  The first question about the card loads the PSP savegame `W4MPSP000SAVE0`, closing the written file saves it, through the PSP's own utility in its automatic modes. The game's menus (Options, Save Game /
+  Load Game) stay as they are; "Save Successful" only comes after the PSP has written it. The parameter block goes without the later firmware's fields (known from the GT2 port: 80110388 otherwise).
+* The PSP's dialogs need the volatile 4 MB at 08400000. The sound's 2 MB lay there: the utility then stays at "starting" for ever. The sound memory is now a block of its own, the graphics memory went from 18
+  to 17 MB for it (0.57 MB stay free on the heaviest maps). The volatile memory now serves the walk map while loading and the profiler `samp`.
+* PSP: loaded 130 to 260 ms, saved the first time 950 ms, over an old one 460 ms, no gap in the sound; loaded again after a restart. Heaviest maps with it: StormTheCastle 36.3 ms, ReSubmission 34.7 ms.
+* Open: the menus still speak of memory cards and slots, slot 2 is always empty; the savegame has to be loaded by hand after the start, as on the PS2.

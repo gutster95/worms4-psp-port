@@ -34,7 +34,7 @@ static void ge_done(int id) { ge_us = sceKernelGetSystemTimeLow() - ge_start; if
 #ifdef TRACEC                                                   /* the trace needs memory of its own */
 #define ARENA (16 * 1024 * 1024)
 #else
-#define ARENA (18 * 1024 * 1024)
+#define ARENA (17 * 1024 * 1024)      /* 0.6 MB of it stay free on every map; the 2 MB for the sound lie beside it (sal.c) */
 #endif
 typedef struct Blk { u32 size, used; struct Blk *next; u32 pad[13]; } Blk;       /* 64 bytes: blocks never share a cache line */
 static Blk *arena;
