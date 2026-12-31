@@ -328,3 +328,17 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
   Loading of StormTheCastle 6.39 -> 6.17 s, start 8.65 -> 8.31 s, one run each and over USB; not yet measured from the memory stick.
 * Without `seconds.txt` the program is no test run any more: no watchdog, no log, no pictures. Before, it ended after 5 s.
 * Order of the hot code searched again: 21,000 -> 14,200 misses of the instruction cache per picture in the model.
+
+## Videos
+
+* On the disc: MPEG-2, 640 x 480 or 512, 25 pictures a second, PCM at 48 kHz (SShd/SSbd in the private stream), 1.2 GB for five languages. All are made for 4:3 with subtitles in the picture, so they are not cut to 16:9.
+  `converter/movies.py` takes them apart, ffmpeg makes MPEG-1 of 368 x 272 with MP2 sound at 44.1 kHz: 32 videos in 13 s, 336 MB.
+* The PSP's own decoder needs the Media Engine with Sony's program on it, and ours runs there. So `movie.c` decodes on the main CPU with pl_mpeg. It replaces the game's player at its eight functions (2d56c8 to 2d5b70)
+  and plays the whole video between two pictures, like the on-screen keyboard. Memory: 1.5 MB from the game's own heap, where its player took 3.6 (the PSP's heap has 0.4 MB left).
+* Measured on the PSP (40 ms a picture allowed), JURASSIC, the dearest one: at first decoding 22.4 + colours 9.9 + sound 5.9 ms, 271 of 1282 pictures not shown.
+  After the changes to pl_mpeg (32 bits at a time from the stream, four points at a time for motion, empty columns and rows in the IDCT, the sound's window summed in a register): decoding 15.8, sound 4.7 ms, 0 of 1285 not shown.
+  The output is the same to the bit: 6982 pictures and 10699 pieces of sound of five videos compared on the PC.
+* Writing the picture through the cache made the colours slower (9.9 -> 23.4 ms): the cache first reads the video memory. Rows are made in the cache and sent with `sv.q` past it.
+* Two finished pictures in stock and a thread that shows them when the sound gets there. Test runs leave the videos out, except with `movies.txt`.
+* `-O3` for `movie.o` made the program too large for the room below the game's image (790 KB in all; 759 fit): "no memory 800200d9" at the start.
+* Seen on the PSP: the three logos at the start, story mode -> MEETPROF -> skipped -> book -> mission. The heaviest maps are as fast as before.

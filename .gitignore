@@ -31,3 +31,9 @@ __pycache__/
 
 /input/
 /converter/pictures/
+*.mpg
+*.MPG
+*.pss
+*.PSS
+*.m2v
+*.pcm

@@ -141,6 +141,10 @@ static u32 h_ei(Frame *f, Ctx *c) { return hw_ei(); }
 static u32 h_vsync(Frame *f, Ctx *c) { hw_wait_vblank(); return hw_vblanks & 1; }
 u32 pad_read(Frame *, Ctx *), pad_state(Frame *, Ctx *), pad_mode(Frame *, Ctx *), pad_actuators(Frame *, Ctx *);
 void gx_set(Frame *, Ctx *); u32 gx_sprites(Frame *, Ctx *); u32 gx_draw(Frame *, Ctx *), gx_model(Frame *, Ctx *), gx_shader(Frame *, Ctx *), gx_nolist(Frame *, Ctx *), gx_proj(Frame *, Ctx *), gx_particles(Frame *, Ctx *);
+u32 mv_init(Frame *, Ctx *), mv_open(Frame *, Ctx *), mv_play(Frame *, Ctx *), mv_update(Frame *, Ctx *), mv_ended(Frame *, Ctx *), mv_quit(Frame *, Ctx *), mv_close(Frame *, Ctx *);
+int disc_open(const char *n) { return d_open(n); }
+int disc_read(int h, int n, char *to) { return d_read(h, n, to); }
+int disc_close(int h) { return d_close(h); }
 static const struct { u32 a; Hook h; } hooks[] = {
     {0x5380d0, pad_read}, {0x538150, pad_state}, {0x538238, h_zero}, {0x538290, pad_actuators}, {0x5383b8, pad_mode}, {0x5384f0, h_one}, {0x5385a8, h_one}, {0x538668, h_one}, {0x5388a8, h_one}, {0x538908, h_one},   /* pad library */
     {0x3d3298, gx_draw}, {0x3d4a58, gx_model}, {0x3d1c98, gx_shader}, {0x3ca338, gx_nolist}, {0x3ca118, gx_proj}, {0x3ce5f8, gx_particles},   /* the graphics driver (gfx.c) */
@@ -148,7 +152,7 @@ static const struct { u32 a; Hook h; } hooks[] = {
     {0x536c98, h_zero}, {0x536d38, h_zero}, {0x537388, h_zero}, {0x537640, h_zero}, {0x537b58, h_zero},                     /* GIF/VIF/DMA reset and waits */
     {0x54ee08, h_ctors},
     
-    {0x2d56c8, h_zero}, {0x2d5b70, h_zero},                        /* videos: "cannot open", the game skips them (state 7) */
+    {0x2d56c8, mv_init}, {0x2d5ac8, mv_open}, {0x2d5b28, mv_play}, {0x2d5aa8, mv_update}, {0x2d5a88, mv_ended}, {0x2d5b48, mv_close}, {0x2d5b70, mv_quit},     /* videos (movie.c) */
     {0x53cdc0, h_zero}, {0x53cf60, h_zero}, {0x53c6f0, h_zero}, {0x53d430, h_bind}, {0x53d600, h_call}, {0x53d7f0, h_zero}, {0x53d830, h_zero}, {0x53d8c8, h_zero}, {0x53dce0, h_rpcloop}, {0x53cb68, h_one},
     {0x541ba8, h_one}, {0x541b70, h_one}, {0x5419e8, h_module}, {0x539758, h_one}, {0x539c30, h_one}, {0x539a38, h_two},     /* IOP reset, module loading, disc drive state */
     {0x53c9d8, h_zero}, {0x53ca08, h_zero}, {0x53c5e0, h_print},

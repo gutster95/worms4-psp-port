@@ -635,6 +635,7 @@ u32 gx_sprites(Frame *f, Ctx *c) {
 /* ---------- pictures ---------- */
 static void shot(int n) { extern int testing; if (!testing) return; extern char home[]; char s[160]; static int on = -1; if (on < 0) { SceUID q = sceIoOpen("noshots.txt", PSP_O_RDONLY, 0); on = q < 0; if (q >= 0) sceIoClose(q); } if (!on) return;   /* noshots.txt: not over USB, large writes beside others put usbhostfs out of step */
     snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, (void *)(0x44000000 + (frame_no - 1) % NFB * FB_SIZE), 512 * H * 2); sceIoClose(o); }
+void shot_of(u32 a, int n) { extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/noshots.txt", home); SceUID q = sceIoOpen(s, PSP_O_RDONLY, 0); if (q >= 0) { sceIoClose(q); return; } snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, (void *)(a | 0x40000000), 512 * H * 2); sceIoClose(o); }
 extern u32 *emu_prof; static u32 prof_from; static SceUID prof_block;
 #define PROF_BYTES 0x490000
 static void prof_start(void) {                                 /* only when profile.txt names the picture to start at */
@@ -719,17 +720,21 @@ static void show_start(void) {
     extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/ahead.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); ahead = 2; if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); if (t >= '0' && t <= '2') ahead = t - '0'; }
     if (ahead) { SceUID t = sceKernelCreateThread("show", show_thread, 0x11, 0x1000, THREAD_ATTR_USER, 0); if (t < 0) ahead = 0; else sceKernelStartThread(t, 0, 0); }
 }
+static int swap_vc = -1;
 /* before something else draws on the screen: show all there is, then stand still */
 static void show_hold(int on) {
     if (ahead <= 0) return; if (on) while ((s32)(sent - shown) > 0) sceDisplayWaitVblankStart(); hold = on; while (on && !held) sceDisplayWaitVblankStart();
 }
+static void movie_run(void) {
+    extern void movie_between(int); show_hold(1); u32 on = ahead > 0 ? shown : frame_no ? frame_no - 1 : 0; movie_between(on % NFB); swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; show_hold(0);
+}
+int movie_now(void) { if (in_frame || !started) return 0; sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); movie_run(); return 1; }
 /* the time the next picture stands for, in us: two vblanks, and what the screen had to wait for pictures that came too late (at most 50 ms in one go: down to 20 pictures a second the game keeps its speed) */
 u32 show_time(void) {
     static u32 seen, debt; u32 l = n_late; debt += (l - seen) * 16683; seen = l; if (debt > 100000) debt = 100000; u32 more = debt > 16633 ? 16633 : debt; debt -= more; return 33367 + more;
 }
 /* The old way (ahead.txt 0). A switch takes effect with the next vblank. Two of them before it would leave the third buffer on screen, the one the GE gets next:
    so at most one switch per vblank. novsync.txt: only count, do not wait. */
-static int swap_vc = -1;
 static void present(void *fb) {
     static int wait = -1; if (wait < 0) { SceUID o = sceIoOpen("novsync.txt", PSP_O_RDONLY, 0); wait = o < 0; if (o >= 0) sceIoClose(o); }
     n_swaps++; if ((int)sceDisplayGetVcount() == swap_vc) { n_early++; if (wait) { u32 t = sceKernelGetSystemTimeLow(); sceDisplayWaitVblankStart(); idle_us += sceKernelGetSystemTimeLow() - t; } }
@@ -759,7 +764,7 @@ void gx_end(Frame *f, Ctx *c) {
         if (fix >= 0) gx_over = fix; n_over += !!gx_over;
         float g = tiny_grow, top = gx_over == 2 ? 2.4f : 2; if (gx_over == 2 && g < top) g += 0.08f; else if (g > top) g -= 0.02f; else if (fix >= 0 ? fix : load > 29500) g += 0.02f; else if (fix >= 0 || load < 26000) g -= 0.01f; tiny_grow = g < 1 ? 1 : g; }
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; if (ahead < 0) show_start(); if (!ahead) { fps_draw((frame_no - 1) % NFB * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % NFB * FB_SIZE)); } }
-    { extern int osk_between(u32), osk_wanted(void); int stop = osk_wanted(); if (stop) show_hold(1); if (osk_between(frame_no)) { swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; } if (stop) show_hold(0); }
+    { extern int osk_between(u32), osk_wanted(void), movie_wanted(void); int stop = osk_wanted() || movie_wanted(); if (movie_wanted()) movie_run(); if (stop) show_hold(1); if (osk_between(frame_no)) { swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; } if (stop) show_hold(0); }
 #ifdef DRAWLOG
     draw_log_end();
 #endif

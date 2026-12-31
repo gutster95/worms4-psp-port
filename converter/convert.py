@@ -5,13 +5,15 @@
 
 Steps: check the disc, translate its program, build the loader, pack the data for the PSP, fetch the pictures for the menu, put the folder together.
 Python's standard library only; the pictures need Pillow (without it the folder has none). Nothing of the game is in this repository."""
-import argparse, hashlib, os, shutil, struct, subprocess, sys, time, urllib.request, zipfile, zlib
+import argparse, concurrent.futures, hashlib, os, shutil, struct, subprocess, sys, time, urllib.request, zipfile, zlib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent)); import movies
 
 HERE = Path(__file__).resolve().parent; ROOT = HERE.parent; WORK = ROOT / 'build' / 'converter'
 PROGRAM, PROGRAM_SHA = 'SLES_530.96', '2360bfcec1fa651b435e6753004af40bf46799478f9fff1b3da4529baa6ff8a5'
 FOLDER, TITLE = 'W4MPSP', 'Worms 4: Mayhem'
-STEPS = ['Check the disc', 'Translate the program', 'Build the loader', 'Pack the data', 'Pictures for the menu', 'Put the folder together', 'Copy to the PSP']
+STEPS = ['Check the disc', 'Translate the program', 'Build the loader', 'Convert the videos', 'Pack the data', 'Pictures for the menu', 'Put the folder together', 'Copy to the PSP']
 
 
 class Problem(Exception):
@@ -103,7 +105,7 @@ def to_wsl(p):
 def build_loader(log):
     """w4boot.prx holds our own code only. Built with pspdev: on Windows inside WSL, else directly."""
     script = ROOT / 'tools/run/build_release.sh'; out = WORK / 'loader'; out.mkdir(parents=True, exist_ok=True); done = out / 'key.txt'; prx = out / 'w4boot.prx'
-    src = [p for d in ('runtime/boot', 'runtime/core', 'third_party/me-core') for p in (ROOT / d).rglob('*') if p.suffix in ('.c', '.h', '.S', '.cmake', '.txt') or p.name == 'Makefile']; key = source_key([*src, script])
+    src = [p for d in ('runtime/boot', 'runtime/core', 'third_party/me-core', 'third_party/pl_mpeg') for p in (ROOT / d).rglob('*') if p.suffix in ('.c', '.h', '.S', '.cmake', '.txt') or p.name == 'Makefile']; key = source_key([*src, script])
     if done.exists() and done.read_text() == key and prx.exists(): log('already built'); return prx
     done.unlink(missing_ok=True); prx.unlink(missing_ok=True)
     if os.name == 'nt':
@@ -113,6 +115,27 @@ def build_loader(log):
     text, t = run(cmd, log, 600)
     if not prx.exists(): log(text[-3000:]); raise Problem('The loader could not be built, see the log.')
     log(f'built in {t:.0f} s'); done.write_text(key); return prx
+
+
+# ---------------------------------------------------------------- the videos
+LANGUAGES = ('ENGLISH', 'FRENCH', 'GERMAN', 'ITALIAN', 'SPANISH')
+
+
+def videos(disc, log, choice, progress=None):
+    """choice: 'all', 'none' or names of LANGUAGES with commas. Returns name on the PSP -> file. The logos belong to every choice but 'none'; a missing video is left out by the game."""
+    if choice == 'none': return {}
+    want = set(LANGUAGES) if choice == 'all' else {x.strip().upper() for x in choice.split(',') if x.strip()}
+    if want - set(LANGUAGES): raise Problem(f'Languages of the videos: {", ".join(LANGUAGES).lower()}, or all, none')
+    out = WORK / 'videos'; out.mkdir(parents=True, exist_ok=True); names = [n for n in disc.files if n.startswith('FMV/') and n.endswith('.PSS') and (n.count('/') == 1 or n.split('/')[1] in want)]
+    todo = {}; result = {}
+    for n in names: key = hashlib.sha256((HERE / 'movies.py').read_bytes().replace(b'\r\n', b'\n') + repr((n, disc.files[n])).encode() + disc.sectors(disc.files[n][0], 65536)).hexdigest()[:16]; p = out / f'{n[4:-4].replace("/", "_")}_{key}.mpg'; result[n[:-4] + '.MPG'] = p; todo.update({} if p.exists() else {n: p})
+    if not todo: log(f'{len(names)} videos, already converted'); return result
+    program = movies.ffmpeg(WORK, log)
+    if not program: log('no ffmpeg, so the videos are left out; the game skips them'); return {}
+    def one(n): movies.convert(program, Disc(disc.path).chunks(n), todo[n]); return n
+    with concurrent.futures.ThreadPoolExecutor(max(1, min(4, (os.cpu_count() or 2) // 2))) as pool:
+        for i, n in enumerate(pool.map(one, todo)): progress and progress((i + 1) / len(todo)); log(f'{n}: {disc.files[n][1] / 1e6:.0f} -> {todo[n].stat().st_size / 1e6:.0f} MB')
+    return result
 
 
 # ---------------------------------------------------------------- the data
@@ -127,7 +150,7 @@ def inflate_all(data, target, log):
 
 
 def wanted(name):
-    """Videos (1.2 GB) and the PS2's own drivers are not used on the PSP."""
+    """The videos come converted (videos), the PS2's own drivers are not used on the PSP."""
     return not name.startswith(('FMV/', 'MODULES/')) and name != PROGRAM
 
 
@@ -186,9 +209,9 @@ def file_chunks(p):
     return get
 
 
-def pack(disc, log, stored=True):
+def pack(disc, log, stored=True, films=None):
     out = WORK / 'data'; out.mkdir(parents=True, exist_ok=True); target, done = out / 'disc.iso', out / 'key.txt'
-    key = f'3 {stored} ' + hashlib.sha256(repr(sorted(disc.files.items())).encode() + disc.sectors(disc.files['DATA.ZIP'][0], 65536)).hexdigest()
+    films = films or {}; key = f'4 {stored} {sorted((n, p.name) for n, p in films.items())} ' + hashlib.sha256(repr(sorted(disc.files.items())).encode() + disc.sectors(disc.files['DATA.ZIP'][0], 65536)).hexdigest()
     if done.exists() and done.read_text() == key and target.exists(): log('already packed'); return target
     done.unlink(missing_ok=True); names = [n for n in disc.files if wanted(n)]; files = {}; temp = [out / 'DATA.org', out / 'DATA.new']
     try:
@@ -198,6 +221,7 @@ def pack(disc, log, stored=True):
             inflate_all(temp[0], temp[1], log)
         for n in sorted(names, key=lambda n: (n != 'DATA.ZIP', '/' in n, n)):
             files[n] = (temp[1].stat().st_size, file_chunks(temp[1])) if stored and n == 'DATA.ZIP' else (disc.files[n][1], lambda n=n: disc.chunks(n))
+        for n in sorted(films): files[n] = (films[n].stat().st_size, file_chunks(films[n]))
         write_image(target, files, log)
     finally:
         for t in temp: t.unlink(missing_ok=True)
@@ -285,14 +309,15 @@ def stick_folder(place):
     raise Problem(f'{place} has no folder PSP: is this the memory stick?')
 
 
-def convert(iso, out=None, install=None, log=print, step=lambda i: None, progress=None, fetch=True, stored=True):
+def convert(iso, out=None, install=None, log=print, step=lambda i: None, progress=None, fetch=True, stored=True, films='all'):
     out = Path(out or ROOT / 'output'); step(0); disc, elf = check(iso); log(f'Worms 4: Mayhem, PAL ({PROGRAM}), {len(disc.files)} files')
     if install: stick_folder(install)                           # say so before the work, not after it
     step(1); program = translate(elf, log)
     step(2); prx = build_loader(log)
-    step(3); data = pack(disc, log, stored)
-    step(4); pics = pictures(log, fetch)
-    step(5); folder = out / 'PSP' / 'GAME' / FOLDER; (folder / 'disc').mkdir(parents=True, exist_ok=True); (folder / 'walk').mkdir(exist_ok=True)
+    step(3); made = videos(disc, log, films, progress)
+    step(4); data = pack(disc, log, stored, made)
+    step(5); pics = pictures(log, fetch)
+    step(6); folder = out / 'PSP' / 'GAME' / FOLDER; (folder / 'disc').mkdir(parents=True, exist_ok=True); (folder / 'walk').mkdir(exist_ok=True)
     (folder / 'EBOOT.PBP').write_bytes(pbp(prx.read_bytes(), pics))
     for n in ('image.bin', 'stubs.bin', 'hot.bin'): shutil.copyfile(program / n, folder / n)
     target = folder / 'disc' / 'disc.iso'
@@ -301,12 +326,13 @@ def convert(iso, out=None, install=None, log=print, step=lambda i: None, progres
         try: os.link(data, target)                              # no second copy of the large file on the same drive
         except OSError: shutil.copyfile(data, target)
     log(f'finished: {folder}, {sum(p.stat().st_size for p in folder.rglob("*") if p.is_file()) >> 20} MB')
-    if install: step(6); copy_new(folder, stick_folder(install), log, progress)
+    if install: step(7); copy_new(folder, stick_folder(install), log, progress)
     return folder
 
 
 if __name__ == '__main__':
     a = argparse.ArgumentParser(description=__doc__.split('\n')[0]); a.add_argument('image'); a.add_argument('--out'); a.add_argument('--install', metavar='PLACE'); a.add_argument('--no-pictures', action='store_true'); a.add_argument('--deflated', action='store_true', help='leave DATA.ZIP compressed: 200 MB less, longer loading')
+    a.add_argument('--videos', default='all', metavar='LANGUAGES', help='all, none, or names with commas: ' + ', '.join(LANGUAGES).lower())
     o = a.parse_args(); t = time.time()
-    try: convert(o.image, o.out, o.install, step=lambda i: print(f'[{i + 1}/{len(STEPS)}] {STEPS[i]}', flush=True), fetch=not o.no_pictures, stored=not o.deflated); print(f'{time.time() - t:.0f} s')
+    try: convert(o.image, o.out, o.install, step=lambda i: print(f'[{i + 1}/{len(STEPS)}] {STEPS[i]}', flush=True), fetch=not o.no_pictures, stored=not o.deflated, films=o.videos); print(f'{time.time() - t:.0f} s')
     except Problem as e: sys.exit(f'Problem: {e}')

@@ -89,3 +89,8 @@ every common instruction plus the memory. `runtime/samp` is a small kernel modul
 `PSP/GAME/W4MPSP`: `EBOOT.PBP` (our loader, title, menu pictures), `image.bin`, `stubs.bin`, `hot.bin` (the translated program), `disc/disc.iso` (the data the PSP needs),
 `walk/` (answers the game keeps for later matches). The converter identifies the disc by the SHA-256 of its program. Work files lie in `build/converter`, each step is
 skipped when nothing it depends on has changed. Test switches are files next to the program; the folder has none of them.
+
+## Videos
+
+`movie.c` stands in for the game's player. The game names a video (`FMV/<LANGUAGE>/<NAME>.pss`), `disc/disc.iso` holds it as `.MPG` (MPEG-1, MP2). If that language is missing, any other is taken; if there is none, the video counts as finished.
+The sound is the clock. One thread feeds the sound, one shows pictures at the vertical blank, the game's thread decodes. The game's own sound is silent meanwhile (`movie_on`). The Media Engine has no part in it.
