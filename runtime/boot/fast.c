@@ -648,7 +648,8 @@ static void part_note(u32 s, Part *p) {
     if (!same) { p->other++; p->still = 0; } else if (memcmp(m, p->m, nm * 64)) { p->moved++; p->still = 0; }
     memcpy(p->it, it, n * sizeof *it); memcpy(p->m, m, nm * 64); memcpy(p->mask, mask, nm * 4); p->n = n; p->nm = nm; p->np = np; p->ok = 1;
 }
-void parts_report(void) { say("empty groups: %u left out; land: %u blocks, %u in view\n", (unsigned)n_empty, (unsigned)n_blocks, (unsigned)n_blocks_in);
+extern u32 n_cubes, n_cubes_empty;
+void parts_report(void) { say("empty groups: %u left out; land: %u blocks, %u in view; explosions: %u cubes, %u of them without a cell near\n", (unsigned)n_empty, (unsigned)n_blocks, (unsigned)n_blocks_in, (unsigned)n_cubes, (unsigned)n_cubes_empty);
     extern void say(const char *, ...); if (!parts) return; say("parts: %u rested, %u visited for the projection, %u changed meanwhile (shapes, matrices, us; of 100 visits: moved, other shapes):", (unsigned)n_part_rests, (unsigned)n_part_first, (unsigned)n_part_lost); n_part_first = n_part_rests = n_part_lost = 0;
     for (int i = 0, k = 0; i < NPART; i++) { Part *p = parts + i; if (p->visits && (p->n || !p->ok || p->other)) { say("%s %d:%u visits,%u,%u,%u;%u,%u%s", k++ % 3 ? "" : "\n  PART", i + FIRST_PART, (unsigned)p->visits, (unsigned)p->n, (unsigned)p->nm, (unsigned)(p->us / p->visits), (unsigned)(p->moved * 100 / p->visits), (unsigned)(p->other * 100 / p->visits), p->ok ? "" : "!");
         if (p->other) { say(" ("); for (int j = 0; j < 8; j++) say("%s%u", j ? " " : "", (unsigned)p->why[j]); say(")"); } } p->visits = p->moved = p->other = p->us = 0; memset(p->why, 0, sizeof p->why); } say("\n");
@@ -827,6 +828,70 @@ int walk_hook(void) {
     static const struct { u32 at, to; } c[3] = {{0x118490, 0x1186d0}, {0x11796c, 0x118a40}, {0x117984, 0x119a70}}; const u32 fn[3] = {(u32)n_cell, (u32)n_fill, (u32)n_jumps};
     for (int i = 0; i < 3; i++) if (G32(c[i].at) != (3u << 26 | ((c[i].to + D) >> 2 & 0x3ffffff))) return 0;
     for (int i = 0; i < 3; i++) G32(c[i].at) = 3u << 26 | (fn[i] >> 2 & 0x3ffffff); return 1;
+}
+
+/* ---------- the land as a grid of cells (marching cubes) ----------
+   A grid is {columns, layers, ?, words}: one word for each (x, z), a bit for each y. */
+static inline u32 column(u32 g, u32 x, u32 z) { u32 nx = W32(g, 0); return x < nx && z < W32(g, 4) ? W32(g, 12 + 4 * (z * nx + x)) : 0; }
+/* Which of the 8 cells around a corner are solid. The original asked for each of them with a call of its own (136c10); here the four columns around the corner are fetched once. */
+static inline void corner_column(u32 g, u8 *o, u32 x, u32 z, u32 y0, u32 y1) {
+    u32 a = column(g, x, z), b = column(g, x - 1, z), c = column(g, x, z - 1), d = column(g, x - 1, z - 1), y = y0, last = 0;
+#define FOUR(y) ((y) < 32 ? (a >> (y) & 1) | (b >> (y) & 1) << 1 | (c >> (y) & 1) << 2 | (d >> (y) & 1) << 3 : 0)
+    if (y0) last = FOUR(y0 - 1); for (; y <= y1; y++) { u32 f = FOUR(y); *o++ = f | last << 4; last = f; }
+#ifdef CARVECHECK
+    extern void say(const char *, ...); static u32 bad; o -= y1 - y0 + 1;
+    for (y = y0; y <= y1; y++) { u32 r = 0; for (int k = 0; k < 8; k++) { u32 Y = y - (k >> 2), w = column(g, x - (k & 1), z - (k >> 1 & 1)); if (Y < 32 && (w >> Y & 1)) r |= 1 << k; } if (r != *o++ && bad++ < 20) say("CARVECHECK corner %u %u %u: %x\n", (unsigned)x, (unsigned)y, (unsigned)z, (unsigned)r); }
+#endif
+}
+u32 n_corners(u32 g, u8 *o, u32 xn, u32 yn, u32 zn) { xn &= 255; yn &= 255; zn &= 255; for (u32 z = 0; z <= zn; z++) for (u32 x = 0; x <= xn; x++, o += yn + 1) corner_column(g, o, x, z, 0, yn); return 0; }       /* 1e2cf0: the whole block */
+u32 n_corners_box(u32 g, u8 *o, const u8 *b) { if (b[7] >= b[4]) for (u32 z = b[5]; z <= b[8]; z++) for (u32 x = b[3]; x <= b[6]; x++) corner_column(g, o + (z * b[0] + x) * b[1] + b[4], x, z, b[4], b[7]); return 0; }     /* 1e2ed8: a part, from b[3..5] to b[6..8] */
+/* 1dfab8 cuts an explosion out of a block. It goes through cubes of 7 x 7 x 7 cells, asks for each cell whether it is solid (136c10) and works out the place of its
+   middle (1e30e0). This stands in place of that one question: at the first cell of a cube it finds the solid cells near the explosion (a little more than its size, the
+   original decides), then rows, layers and cubes without any are left by setting the counters the original keeps on its stack: +496 y, +452 next x, +456 next z.
+   At the beginning of each row the original works out its place anew, so nothing depends on the cells left out. */
+u32 n_cubes, n_cubes_empty; static u8 cells[7][7];
+static u32 cube_near(u32 g, u32 x0, u32 y0, u32 z0, u32 sp) {
+    u32 v = W32(W32(sp, 284), 0), any = 0, wide = B8(v, 453), nx = B8(v, 459), nz = B8(v, 457); int top = B8(v, 458) - 1; const float *h = (float *)(W32(v, 428) + 64), *A = (float *)(W32(v, 400) + 64), *B = (float *)(W32(v, 396) + 64), *c = (float *)(sp + 16), *q = (float *)(sp + 128), *t = (float *)(v + 288);
+    float ix = 1.0f / nx, iz = 1.0f / nz; n_cubes++;
+    for (u32 k = 0; k < 7; k++) for (u32 i = 0; i < 7; i++) {
+        u32 x = x0 + i, z = z0 + k, w = y0 < 32 ? column(g, x, z) >> y0 & 127 : 0, m = 0; float X = x + 0.5f, Z = z + 0.5f, up = 0; if (!w) { cells[k][i] = 0; continue; }
+        if (x < nx && z < nz) { const float *p = h + z * wide + x; up = (p[0] + p[1] + p[wide] + p[wide + 1]) * 0.25f; }
+        for (u32 j = 0; j < 7; j++) if (w >> j & 1) {
+            float Y = y0 + j + 0.5f + up; int n = (int)Y; if (n < 0) n = 0; if (n > top) n = top; float f = Y - n, e = 1 - f; const float *a = A + 2 * n, *b = B + 2 * n;
+            float a0 = a[2] * f + a[0] * e, b0 = b[2] * f + b[0] * e, a1 = a[3] * f + a[1] * e, b1 = b[3] * f + b[1] * e;
+            float dx = (X + a0 + X * (b0 - a0) * ix - t[0] - c[0]) * q[0], dy = (Y - t[1] - c[1]) * q[1], dz = (Z + a1 + Z * (b1 - a1) * iz - t[2] - c[2]) * q[2]; if (dx * dx + dy * dy + dz * dz < 1.02f) m |= 1 << j;
+        }
+        cells[k][i] = m; any |= m;
+    }
+    if (!any) n_cubes_empty++; return any;
+}
+u32 n_cell_near(u32 g, u32 x, u32 y, u32 z, u32 sp) {
+    u32 j = W32(sp, 496) & 255, i = W32(sp, 528) & 255, k = W32(sp, 544) & 255; if (j > 6 || i > 6 || k > 6) return y < 32 && (column(g, x, z) >> y & 1);
+    if (!(j | i | k)) cube_near(g, x, y, z, sp);
+#ifdef CARVECHECK
+    return y < 32 && (column(g, x, z) >> y & 1);
+#endif
+    u32 m = cells[k][i]; if (m >> j) return m >> j & 1;
+    W32(sp, 496) = 6; while (++i < 7 && !cells[k][i]); if (i < 7) return 0; W32(sp, 452) = 7;
+    while (++k < 7) for (i = 0; i < 7; i++) if (cells[k][i]) return 0; W32(sp, 456) = 7; return 0;
+}
+#ifdef CARVECHECK
+u32 n_cell_gone(u32 g, u32 x, u32 y, u32 z, u32 sp) {
+    extern void say(const char *, ...); u32 j = W32(sp, 496) & 255, i = W32(sp, 528) & 255, k = W32(sp, 544) & 255; static u32 n, bad; n++; if (!(cells[k][i] >> j & 1)) bad++; if (n % 20 == 1 || bad) say("CARVECHECK %u cells cut out, %u of them not foreseen\n", (unsigned)n, (unsigned)bad);
+    return node_call(g, x, 0x01f43c0 + D);
+}
+#endif
+asm(".set push\n.set noreorder\n.globl cell_site\ncell_site:\n j n_cell_near\n move $8, $sp\n.globl gone_site\ngone_site:\n"
+#ifdef CARVECHECK
+    " j n_cell_gone\n move $8, $sp\n"
+#endif
+    ".set pop\n");
+int carve_hook(void) {
+    extern void cell_site(void), gone_site(void); u32 *a = (u32 *)(0x01e023c + D), *b = (u32 *)(0x01e0370 + D); if (*a != (3u << 26 | ((0x0136c10 + D) >> 2 & 0x3ffffff)) || a[1] != 0xafa30194) return 0; *a = 3u << 26 | ((u32)cell_site >> 2 & 0x3ffffff);
+#ifdef CARVECHECK
+    if (*b == (3u << 26 | ((0x01f43c0 + D) >> 2 & 0x3ffffff))) *b = 3u << 26 | ((u32)gone_site >> 2 & 0x3ffffff);
+#endif
+    (void)b; return 1;
 }
 
 /* 1df4f0: a ray (start, step) through objects and landscape; result: how far (805a34, 1001: nothing hit) and where (9874b8).
