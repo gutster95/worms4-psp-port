@@ -274,5 +274,5 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
   spread over the cells (1a0d08) and the building of strips (2659f8, 266b28, 267900).
 * What is left, in ms: meshes 1078, lights and textures of the pieces (1e0e10) 186, light on the land (1c8c60) 215, worms (2a6458) 130, 3b7898 136, finding templates by name (3b1890) about 100.
   The next real step would be to keep finished meshes in a file, as with the walk map.
-* Last check with brake 120 and `seed.txt`, about 18 s of a match after the first second: StormTheCastle 16 late pictures, all in the explosions; ReSubmission 5, four of them in the second second.
+* Last check with brake 120 and `seed.txt`, about 18 s of a match after the first second: StormTheCastle 12 late pictures, all around the explosions; ReSubmission 5, four of them in the second second.
   The first second after loading has 7 to 8 late ones on both.
