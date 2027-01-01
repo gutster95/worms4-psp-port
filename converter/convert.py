@@ -172,6 +172,16 @@ def wide_displays(b):
     return bytes(out)
 
 
+def wide_help(b):
+    """MENUTWKXINGAME.XOM: the text of the box that explains a weapon (the box itself: tools/recomp/patches.py). Menus count in steps of two units."""
+    old = struct.pack('<2f', -93, -55)
+    if b.count(old) != 1: raise Problem('MENUTWKXINGAME.XOM: the weapon help is not where it was expected')
+    return b.replace(old, struct.pack('<2f', -93 - 52, -55))
+
+
+WIDE = {'HUDTWK.XOM': wide_displays, 'MENUTWKXINGAME.XOM': wide_help}
+
+
 class Packed:
     def __init__(self): self.z = zlib.compressobj(9, zlib.DEFLATED, -15); self.data = b''
     def compress(self, data): self.data += self.z.compress(data); return b''
@@ -184,7 +194,7 @@ def rewrite(data, target, stored, log):
         directory = []
         for i in a.infolist():
             b = a.read(i); crc = i.CRC
-            if i.filename.upper() == 'HUDTWK.XOM': b = wide_displays(b); crc = zlib.crc32(b)
+            if i.filename.upper() in WIDE: b = WIDE[i.filename.upper()](b); crc = zlib.crc32(b)
             p = Plain() if stored else Packed(); p.compress(b); body = p.flush(); name = i.filename.encode('ascii'); d = i.date_time; day = (d[0] - 1980) << 9 | d[1] << 5 | d[2]; time_ = d[3] << 11 | d[4] << 5 | d[5] // 2
             common = struct.pack('<HHHHHIIIHH', 20, 0, 8, time_, day, crc, len(body), i.file_size, len(name), 0)
             directory.append(struct.pack('<IH', 0x02014b50, 20) + common + struct.pack('<HHHII', 0, 0, 0, i.external_attr, out.tell()) + name); out.write(struct.pack('<I', 0x04034b50) + common + name + body)
@@ -255,7 +265,7 @@ def file_chunks(p):
 
 def pack(disc, log, stored=True, films=None):
     out = WORK / 'data'; out.mkdir(parents=True, exist_ok=True); target, done = out / 'disc.iso', out / 'key.txt'
-    films = films or {}; key = f'7 {stored} {SIDES} {OUT} {sorted((n, p.name) for n, p in films.items())} ' + hashlib.sha256(repr(sorted(disc.files.items())).encode() + disc.sectors(disc.files['DATA.ZIP'][0], 65536)).hexdigest()
+    films = films or {}; key = f'9 {stored} {SIDES} {OUT} {sorted((n, p.name) for n, p in films.items())} ' + hashlib.sha256(repr(sorted(disc.files.items())).encode() + disc.sectors(disc.files['DATA.ZIP'][0], 65536)).hexdigest()
     if done.exists() and done.read_text() == key and target.exists(): log('already packed'); return target
     done.unlink(missing_ok=True); names = [n for n in disc.files if wanted(n)]; files = {}; temp = [out / 'DATA.org', out / 'DATA.new']
     try:

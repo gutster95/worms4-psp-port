@@ -23,6 +23,11 @@ The videos need ffmpeg; if there is none, the converter fetches the Python packa
 Without the page: `python converter/convert.py <image.iso> [--install <memory stick>] [--videos all|none|english,german,...]`
 
 ## State
+<img src="https://github.com/gutster95/worms4-psp-port/releases/download/v0.1/1-castle.png" width="400" alt="Explosion at a castle">
+<img src="https://github.com/gutster95/worms4-psp-port/releases/download/v0.1/7-weapons.png" width="400" alt="Weapon panel">
+<img src="https://github.com/gutster95/worms4-psp-port/releases/download/v0.1/3-western.png" width="400" alt="Explosion above a roof">
+<img src="https://github.com/gutster95/worms4-psp-port/releases/download/v0.1/8-first-person.png" width="400" alt="Aiming with the bazooka">
+
 The picture is 16:9: more of the map at the sides, the displays at the edges of the screen. Menus and matches with sound and videos work, and the progress is kept as a normal PSP savegame. On ARK-5 the game sets the PSP to 444 MHz. Matches then run at 30 pictures a second most of the time;
 large explosions on the heaviest maps drop to 20 to 25 for a few seconds. Loading a map takes about 5 s. Without ARK-5 it stays at 333 MHz and is slower.
 

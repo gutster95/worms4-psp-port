@@ -94,7 +94,9 @@ The longest side of a kept set is worked out once it stayed the same for some pi
 Builds with `EXTRA`: `-DGUARDLOG` counts in PPSSPP the visible triangles the GE would leave out, `-DCUTLOG` shows what the cutting costs, `-DBURST` writes series of 60 pictures in a row (`burst<n>.raw`).
 
 ### 16:9
-The game's own cameras get wider (`tools/recomp/patches.py`, 8 numbers in the program), so projection and culling both know the wider picture. Three more things belong to it:
+The game's own cameras get wider (`tools/recomp/patches.py`, 8 numbers in the program), so projection and culling both know the wider picture. More belongs to it:
+* The weapon panel, the frame and title of the box that explains a weapon, and the black bars of a scene have their places in the program (`PANEL` in patches.py); the text of that box is in
+  `MENUTWKXINGAME.XOM` (`wide_help`), in steps of two units.
 * The displays of a match are placed around the centre of a picture of +-320 units; now +-424 are visible. The converter moves 13 named positions in `HUDTWK.XOM` outwards by 103.5 (`wide_displays`).
 * gfx.c, `gx_draw`: the shade at the top when the turn changes is as wide as the 4:3 picture; it is stretched to the edges. `gx_sprites`: texts that wait beside the 4:3 picture would show their last pixels; left out.
 * gfx.c, `gx_proj`: the menus were drawn to 94% of the width; without land in the picture the camera of texts is stretched by 6%.

@@ -800,8 +800,8 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
         const float k[3] = {q.sh ? sx / 32768 : 1, q.sh ? sy / 32768 : 1, q.sh ? sz / 32768 : 1}; float x0 = 1e9f, x1 = -1e9f; const u8 *a = q.pc;
         for (u32 i = 0; i < n; i++, a += q.cs) { float p[3]; for (int j = 0; j < 3; j++) p[j] = (q.sh ? ((const s16 *)a)[j] : ((const float *)a)[j]) * k[j];
             float w = -(model[2] * p[0] + model[6] * p[1] + model[10] * p[2] + model[14]), x = (model[0] * p[0] + model[4] * p[1] + model[8] * p[2] + model[12]) * proj[0]; if (w < 0.01f) { x1 = -1e9f; break; } x /= w; if (x < x0) x0 = x; if (x > x1) x1 = x; }
-        if (flat) { if (x1 > -1e8f && (x1 < -0.975f || x0 > 0.975f)) return 0; }
-        else if (x1 > 0.7f && x1 < 1.02f && fabsf(x0 + x1) < 0.01f) { memcpy(wide, model, 64); for (int i = 0; i < 16; i += 4) wide[i] *= 1.04f / x1; at = wide; same_matrix = 0; } }
+        if (flat && x1 > -1e8f && (x1 < -0.975f || x0 > 0.975f)) return 0;
+        if (x1 > 0.7f && x1 < 1.02f && fabsf(x0 + x1) < 0.01f) { memcpy(wide, model, 64); for (int i = 0; i < 16; i += 4) wide[i] *= 1.04f / x1; at = wide; same_matrix = 0; } }
     if (!head(lit, at, sx, sy, sz, G32(0x6f6d00))) return 0;
     if (at == wide) same_matrix = 0;
     float box[6]; if (!lo && n > 16 && n < 1000 && proj[11] == -1 && cut_state > 0) { if (src_box(&q, n, sx, sy, sz, box)) lo = box, hi = box + 3; }

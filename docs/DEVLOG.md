@@ -419,4 +419,4 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * 16:9 instead of 4:3 stretched (see ARCHITECTURE). On the PSP, same seed and program, 444 MHz, fps of the seconds of play after the start:
   StormTheCastle 4:3 worst 22, 16:9 worst 21 (another run 23), about 1 to 3 ms more work in the heavy seconds; ReSubmission 4:3 worst 22, 16:9 worst 24 and 23, no clear difference.
 * The converter did not notice changes of a few bytes in `disc.iso` when it put the folder together (it compares samples of large files). The image now starts with a hash of what it was made from.
-* Looked at in PPSSPP: matches on six maps, main menu, game setup, dialogs, weapon panel, pause menu. On the PSP: StormTheCastle and ReSubmission.
+* Looked at in PPSSPP: matches on six maps, menus, dialogs, pause menu, weapon panel, first person, view from above, the tutorial's scene with subtitles. Not seen yet: the briefing box of a mission. On the PSP: StormTheCastle and ReSubmission.
