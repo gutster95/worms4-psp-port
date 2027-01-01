@@ -131,7 +131,7 @@ void movie_between(int front) { if (!wanted) return; wanted = 0; play(front); en
 
 /* ---------- in place of the game's player ---------- */
 extern int movie_now(void);                                        /* gfx.c: plays at once when no picture is begun */
-static int off(void) { static int v = -1; if (v < 0) { SceUID o = sceIoOpen("movies.txt", PSP_O_RDONLY, 0); v = testing && o < 0; if (o >= 0) { sceIoRead(o, only, sizeof only - 1); sceIoClose(o); char *e = only + strcspn(only, " \r\n"); if (*e) { *e = 0; skip_at = atoi(e + 1); } } } return v; }      /* test runs go without, unless there is a movies.txt */
+static int off(void) { static int v = -1; if (v < 0) { SceUID o = test_open("movies.txt"); v = testing && o < 0; if (o >= 0) { sceIoRead(o, only, sizeof only - 1); sceIoClose(o); char *e = only + strcspn(only, " \r\n"); if (*e) { *e = 0; skip_at = atoi(e + 1); } } } return v; }      /* test runs go without, unless there is a movies.txt */
 u32 mv_init(Frame *f, Ctx *c) {                                    /* 0: "cannot open", the game goes on */
     if (off()) return 0; if (room) return 1; u32 io[13] = {0}; io[0] = ROOM; io[1] = 64; io[12] = f->r[28]; game_call(0x4f4080 + D, io); room = (u8 *)io[0]; if (!room) say("video: the game has no memory\n"); return room != 0;
 }

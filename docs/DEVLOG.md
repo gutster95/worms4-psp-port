@@ -410,3 +410,13 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * The PSP's keyboard for text fields is out again (`osk.c`): the user prefers the game's own. Tested in PPSSPP: a worm renamed with it. Its "L1" (capslock) is L + right in our layout.
 * The savegame has a background picture now, the one of the program (`background` in save.c). PPSSPP: written with the save, identical to the converter's picture, the save loads again. `-DSAVETEST` saves right after
   loading. An older savegame gets the picture with the next save.
+
+## 1 Jan 2027: release v0.1
+* The loader for users is built with `-DRELEASE`: 37 places that read a test switch (`test_open`, switches.h) know none any more. Left are `log.txt`, `clock.txt` and `fps.txt`; the counter is off unless asked for.
+* The zip (`tools/run/release.py`) holds the converter, the translator and the ready loader, 25 files, 0.6 MB. Unpacked elsewhere and run without WSL, pspdev and ffmpeg in the path: done in 35 s with the videos of one
+  language; image.bin, stubs.bin and hot.bin equal to those of the working copy. Tested on Windows only.
+* `nofps.txt` was not found in PPSSPP: a thread of the game has no current folder there. The counter's file is opened with its whole path now.
+* 16:9 instead of 4:3 stretched (see ARCHITECTURE). On the PSP, same seed and program, 444 MHz, fps of the seconds of play after the start:
+  StormTheCastle 4:3 worst 22, 16:9 worst 21 (another run 23), about 1 to 3 ms more work in the heavy seconds; ReSubmission 4:3 worst 22, 16:9 worst 24 and 23, no clear difference.
+* The converter did not notice changes of a few bytes in `disc.iso` when it put the folder together (it compares samples of large files). The image now starts with a hash of what it was made from.
+* Looked at in PPSSPP: matches on six maps, main menu, game setup, dialogs, weapon panel, pause menu. On the PSP: StormTheCastle and ReSubmission.

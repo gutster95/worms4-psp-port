@@ -3,7 +3,7 @@
 
     python converter/convert.py <image.iso> [--out output] [--install <drive or folder of the memory stick>] [--deflated]
 
-Steps: check the disc, translate its program, build the loader, pack the data for the PSP, put the folder together.
+Steps: check the disc, translate its program, take or build the loader, pack the data for the PSP, put the folder together.
 Python's standard library only. Nothing of the game is in this repository."""
 import argparse, concurrent.futures, hashlib, os, shutil, struct, subprocess, sys, time, zipfile, zlib
 from pathlib import Path
@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent)); import movies
 HERE = Path(__file__).resolve().parent; ROOT = HERE.parent; WORK = ROOT / 'build' / 'converter'
 PROGRAM, PROGRAM_SHA = 'SLES_530.96', '2360bfcec1fa651b435e6753004af40bf46799478f9fff1b3da4529baa6ff8a5'
 FOLDER, TITLE = 'W4MPSP', 'Worms 4: Mayhem'
-STEPS = ['Check the disc', 'Translate the program', 'Build the loader', 'Convert the videos', 'Pack the data', 'Put the folder together', 'Copy to the PSP']
+STEPS = ['Check the disc', 'Translate the program', 'Prepare the loader', 'Convert the videos', 'Pack the data', 'Put the folder together', 'Copy to the PSP']
 
 
 class Problem(Exception):
@@ -93,7 +93,7 @@ def translate(elf, log):
     key = source_key([*(ROOT / 'tools/recomp').glob('*.py'), *(ROOT / 'tools/recomp').glob('*.txt'), ROOT / 'tools/recomp/layout.json', ROOT / 'runtime/boot/hooks.c'])
     if done.exists() and done.read_text() == key and all((out / n).exists() for n in ('image.bin', 'stubs.bin', 'hot.bin')): log('already translated'); return out
     done.unlink(missing_ok=True); (out / 'original.elf').write_bytes(elf)
-    clean = {k: v for k, v in os.environ.items() if k not in ('TRACE', 'NOLIVE', 'NOLAYOUT', 'LIVEMASK')}
+    clean = {k: v for k, v in os.environ.items() if k not in ('TRACE', 'NOLIVE', 'NOLAYOUT', 'LIVEMASK', 'W4_43')}
     for s in ('translate.py', 'stage2.py'): log(f'{s} ...'); _, t = run([sys.executable, '-I', ROOT / 'tools/recomp' / s, out / 'original.elf', out], log, 600, env=clean); log(f'{s}: {t:.0f} s')
     done.write_text(key); return out
 
@@ -103,14 +103,16 @@ def to_wsl(p):
 
 
 def build_loader(log):
-    """w4boot.prx holds our own code only. Built with pspdev: on Windows inside WSL, else directly."""
+    """w4boot.prx holds our own code only. The release brings it along; in a copy of the repository it is built with pspdev: on Windows inside WSL, else directly."""
+    ready = HERE / 'loader' / 'w4boot.prx'
+    if ready.is_file(): log('comes with the converter'); return ready
     script = ROOT / 'tools/run/build_release.sh'; out = WORK / 'loader'; out.mkdir(parents=True, exist_ok=True); done = out / 'key.txt'; prx = out / 'w4boot.prx'
     src = [p for d in ('runtime/boot', 'runtime/core', 'third_party/me-core', 'third_party/pl_mpeg') for p in (ROOT / d).rglob('*') if p.suffix in ('.c', '.h', '.S', '.cmake', '.txt') or p.name == 'Makefile']; key = source_key([*src, script])
     if done.exists() and done.read_text() == key and prx.exists(): log('already built'); return prx
     done.unlink(missing_ok=True); prx.unlink(missing_ok=True)
     if os.name == 'nt':
         distro = os.environ.get('W4_WSL', 'GT2PSPDev'); cmd = ['wsl', '-d', distro, '--', 'bash', to_wsl(script), to_wsl(out)]
-        if not shutil.which('wsl'): raise Problem('WSL is missing. The loader is built with the pspdev toolchain inside WSL, see README.md.')
+        if not shutil.which('wsl'): raise Problem('WSL is missing. Take the converter from the releases page, which needs no toolchain, or see README.md.')
     else: cmd = ['bash', script, out]
     text, t = run(cmd, log, 600)
     if not prx.exists(): log(text[-3000:]); raise Problem('The loader could not be built, see the log.')
@@ -147,16 +149,47 @@ class Plain:
     def flush(self): n = min(len(self.data), 65535); return struct.pack('<BHH', 1, n, n ^ 65535) + self.data
 
 
-def inflate_all(data, target, log):
-    """DATA.ZIP again without compression: the PSP then reads straight to where the data belongs. Same order, names and dates."""
+# 16:9 (tools/recomp/patches.py): the picture shows 424 units to each side instead of 320. The displays at the sides of a match move out by the difference; how they come in from outside too
+SIDES = ('HUD.Scanner.Position', 'HUD.Scanner.OffscreenPos', 'HUD.Wind.OnScreenPos', 'HUD.Wind.OffScreenPos', 'HUD.Powerbar.Position', 'HUD.AngleMeter.OnScreenX', 'HUD.AngleMeter.OffScreenX',
+         'HUD.ActWormInfo.Pos', 'HUD.HPreview.Position', 'HUD.Armour.Position', 'HUD.Clock.Position', 'HUD.Counter.Position', 'Network.Indicator.OnScreenPos')
+OUT = 320 * ((480 / 272) / (4 / 3) - 1)
+
+
+def wide_displays(b):
+    """HUDTWK.XOM: named values. A record is CTNR, 3 bytes, the value (one or three floats), the number of its name (7 bits a byte), 0x40."""
+    at = b.find(b'STRS'); n, size = struct.unpack_from('<2I', b, at + 4); offs = struct.unpack_from(f'<{n}I', b, at + 12); base = at + 12 + 4 * n; names = [b[base + o:b.index(b'\0', base + o)].decode('latin1') for o in offs]
+    out = bytearray(b); left = set(SIDES); at = base + size
+    while (at := b.find(b'CTNR', at)) >= 0:
+        for floats in (1, 3):
+            p = at + 7; q = p + 4 * floats; number = shift = 0
+            while q < len(b) and shift < 21:
+                number |= (b[q] & 127) << shift; shift += 7; q += 1
+                if b[q - 1] < 128: break
+            if b[q:q + 4] != b'@\0\0\0' or number >= n or names[number] not in left or (floats == 1) != names[number].endswith('X'): continue
+            x, = struct.unpack_from('<f', b, p); struct.pack_into('<f', out, p, x + (OUT if x > 0 else -OUT)); left.remove(names[number]); break
+        at += 4
+    if left: raise Problem(f'HUDTWK.XOM: not found: {", ".join(sorted(left))}')
+    return bytes(out)
+
+
+class Packed:
+    def __init__(self): self.z = zlib.compressobj(9, zlib.DEFLATED, -15); self.data = b''
+    def compress(self, data): self.data += self.z.compress(data); return b''
+    def flush(self): return self.data + self.z.flush()
+
+
+def rewrite(data, target, stored, log):
+    """DATA.ZIP again, with the changed positions of the displays and, if stored, without compression: the PSP then reads straight to where the data belongs. Same order, names and dates."""
     with zipfile.ZipFile(data) as a, open(target, 'wb') as out:
         directory = []
         for i in a.infolist():
-            p = Plain(); p.compress(a.read(i)); body = p.flush(); name = i.filename.encode('ascii'); d = i.date_time; day = (d[0] - 1980) << 9 | d[1] << 5 | d[2]; time_ = d[3] << 11 | d[4] << 5 | d[5] // 2
-            common = struct.pack('<HHHHHIIIHH', 20, 0, 8, time_, day, i.CRC, len(body), i.file_size, len(name), 0)
+            b = a.read(i); crc = i.CRC
+            if i.filename.upper() == 'HUDTWK.XOM': b = wide_displays(b); crc = zlib.crc32(b)
+            p = Plain() if stored else Packed(); p.compress(b); body = p.flush(); name = i.filename.encode('ascii'); d = i.date_time; day = (d[0] - 1980) << 9 | d[1] << 5 | d[2]; time_ = d[3] << 11 | d[4] << 5 | d[5] // 2
+            common = struct.pack('<HHHHHIIIHH', 20, 0, 8, time_, day, crc, len(body), i.file_size, len(name), 0)
             directory.append(struct.pack('<IH', 0x02014b50, 20) + common + struct.pack('<HHHII', 0, 0, 0, i.external_attr, out.tell()) + name); out.write(struct.pack('<I', 0x04034b50) + common + name + body)
         at = out.tell(); d = b''.join(directory); out.write(d + struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, len(directory), len(directory), len(d), at, 0))
-    log(f'DATA.ZIP {data.stat().st_size >> 20} MB -> {target.stat().st_size >> 20} MB, unpacked')
+    log(f'DATA.ZIP {data.stat().st_size >> 20} MB -> {target.stat().st_size >> 20} MB{', unpacked' if stored else ''}')
 
 
 def wanted(name):
@@ -164,8 +197,9 @@ def wanted(name):
     return not name.startswith(('FMV/', 'MODULES/')) and name != PROGRAM
 
 
-def write_image(target, files, log):
-    """A small ISO 9660 image. files: name -> (size, function that yields its bytes). Every file starts at a multiple of 32 KB, the size of the loader's reads."""
+def write_image(target, files, log, mark):
+    """A small ISO 9660 image. files: name -> (size, function that yields its bytes). Every file starts at a multiple of 32 KB, the size of the loader's reads.
+    mark: what the image was made from, at its very start, where no file system looks: same() knows two images apart by it even if they differ in a few bytes only."""
     dirs = {''}
     for n in files:
         p = n.split('/')[:-1]
@@ -196,7 +230,7 @@ def write_image(target, files, log):
     v = bytearray(2048); v[0:8] = b'\x01CD001\x01\0'; v[8:72] = b' ' * 32 + b'W4MPSP'.ljust(32); v[80:88] = both(total); v[120:132] = short(1) + short(1) + short(2048); v[132:140] = both(len(small)); v[140:144] = struct.pack('<I', 18); v[148:152] = struct.pack('>I', 19); v[156:190] = record(b'\0', *at[''], True); v[190:813] = b' ' * 623; v[881] = 1
     part = target.with_suffix('.part')
     with open(part, 'wb') as o:
-        o.write(b'\0' * 32768); o.write(v); o.write((b'\xffCD001\x01').ljust(2048, b'\0')); o.write(small.ljust(2048, b'\0')); o.write(big.ljust(2048, b'\0'))
+        o.write(hashlib.sha256(mark.encode()).hexdigest().encode().ljust(32768, b'\0')); o.write(v); o.write((b'\xffCD001\x01').ljust(2048, b'\0')); o.write(small.ljust(2048, b'\0')); o.write(big.ljust(2048, b'\0'))
         for d in dirs:
             up = d.rpartition('/')[0]; b = record(b'\0', *at[d], True) + record(b'\1', *at[up], True)
             for name, full, is_dir in sorted(entries[d]):
@@ -221,18 +255,17 @@ def file_chunks(p):
 
 def pack(disc, log, stored=True, films=None):
     out = WORK / 'data'; out.mkdir(parents=True, exist_ok=True); target, done = out / 'disc.iso', out / 'key.txt'
-    films = films or {}; key = f'5 {stored} {sorted((n, p.name) for n, p in films.items())} ' + hashlib.sha256(repr(sorted(disc.files.items())).encode() + disc.sectors(disc.files['DATA.ZIP'][0], 65536)).hexdigest()
+    films = films or {}; key = f'7 {stored} {SIDES} {OUT} {sorted((n, p.name) for n, p in films.items())} ' + hashlib.sha256(repr(sorted(disc.files.items())).encode() + disc.sectors(disc.files['DATA.ZIP'][0], 65536)).hexdigest()
     if done.exists() and done.read_text() == key and target.exists(): log('already packed'); return target
     done.unlink(missing_ok=True); names = [n for n in disc.files if wanted(n)]; files = {}; temp = [out / 'DATA.org', out / 'DATA.new']
     try:
-        if stored:
-            with open(temp[0], 'wb') as f:
-                for c in disc.chunks('DATA.ZIP'): f.write(c)
-            inflate_all(temp[0], temp[1], log)
+        with open(temp[0], 'wb') as f:
+            for c in disc.chunks('DATA.ZIP'): f.write(c)
+        rewrite(temp[0], temp[1], stored, log)
         for n in sorted(names, key=lambda n: (n != 'DATA.ZIP', '/' in n, n)):
-            files[n] = (temp[1].stat().st_size, file_chunks(temp[1])) if stored and n == 'DATA.ZIP' else (disc.files[n][1], lambda n=n: disc.chunks(n))
+            files[n] = (temp[1].stat().st_size, file_chunks(temp[1])) if n == 'DATA.ZIP' else (disc.files[n][1], lambda n=n: disc.chunks(n))
         for n in sorted(films): files[n] = (films[n].stat().st_size, file_chunks(films[n]))
-        write_image(target, files, log)
+        write_image(target, files, log, key)
     finally:
         for t in temp: t.unlink(missing_ok=True)
     done.write_text(key); return target

@@ -27,7 +27,7 @@ ordered.ld: own_order.txt $(PSPSDK)/lib/linkfile.prx
 	sed -e 's/^.*$$/    *(.text.&)/' own_order.txt > order.tmp
 	sed -e '/_ftext = \. ;/r order.tmp' $(PSPSDK)/lib/linkfile.prx > $@; rm -f order.tmp
 
-$(OBJS): boot.h ../core/emu.h ../core/watchdog.h
+$(OBJS): boot.h switches.h ../core/emu.h ../core/watchdog.h
 
 # runs on the Media Engine: no calls into libc, not even made by the compiler
 me.o snd.o: CFLAGS += -fno-pic -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -fno-sanitize-coverage=trace-pc -I$(ME)

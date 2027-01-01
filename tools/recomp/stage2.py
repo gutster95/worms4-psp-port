@@ -4,10 +4,11 @@ import sys, struct, runpy, json, bisect, os, io, contextlib
 from collections import Counter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from width import *
+import patches
 with contextlib.redirect_stdout(io.StringIO()):
     g = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'translate.py'))
 W, O, img, F, DELTA, out = g['W'], g['O'], g['img'], g['F'], g['DELTA'], g['out']
-N = len(W); raw = open(sys.argv[1], 'rb').read()[0x1000:]
+N = len(W); raw = patches.read(sys.argv[1])[0x1000:]
 ptrs = {p for at in g['good'] for p in struct.unpack_from('<I', raw, at - B) if B <= p < B + TEXT and p & 3 == 0}      # only words known to be addresses: 0x240000 is also a number
 ptrs |= set(g['extra'])
 x = Width(W, F, ptrs).run()

@@ -2,6 +2,7 @@
 #define BOOT_H
 #include <pspkernel.h>
 #include "../core/emu.h"
+#include "switches.h"
 typedef uint8_t u8; typedef uint16_t u16; typedef int16_t s16; typedef int8_t s8;
 #define BASE 0x08900000u
 #define D 0x08800000u

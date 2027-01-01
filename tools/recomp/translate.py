@@ -3,9 +3,9 @@ moved by one constant DELTA. What does not fit in one slot is listed for out-of-
 import sys, struct, bisect, json
 from collections import Counter, defaultdict
 import os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import relocs, luiflow, functions
+import relocs, luiflow, functions, patches
 src, out = sys.argv[1], sys.argv[2]
-b = open(src, 'rb').read()
+b = patches.read(src)
 B, T, END, FILE = 0x100000, 4872160, 0x9935a4, 0x7059dc
 DELTA = 0x08900000 - B          # multiple of 64 KB: only the lui half of an address changes
 img = bytearray(b[0x1000:0x1000 + FILE]); N = T // 4

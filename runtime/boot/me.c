@@ -2,6 +2,7 @@
 #include <pspkernel.h>
 #include <psppower.h>
 #include "me-core.h"
+#include "switches.h"
 #include "me.h"
 #include "snd.h"
 static inline me_u32 fbits(float f) { union { float f; me_u32 u; } x; x.f = f; return x.u >> 8; }
@@ -137,8 +138,8 @@ __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
 }
 void say(const char *f, ...) __attribute__((format(printf, 1, 2)));
 void me_init(void) {
-    { SceUID o = sceIoOpen("mecheck.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoClose(o); me_check = 1; } }
-    SceUID o = sceIoOpen("nome.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoClose(o); say("Media Engine: switched off\n"); return; }
+    { SceUID o = test_open("mecheck.txt"); if (o >= 0) { sceIoClose(o); me_check = 1; } }
+    SceUID o = test_open("nome.txt"); if (o >= 0) { sceIoClose(o); say("Media Engine: switched off\n"); return; }
     if (sceIoDevctl("kemulator:", 3, 0, 0, 0, 0) == 0) { say("Media Engine: not in the emulator\n"); return; }
     sceKernelDcacheWritebackInvalidateAll(); int r = meLibDefaultInit(); if (r >= 0) for (int i = 0; i < 1000 && !SH->alive; i++) sceKernelDelayThread(1000);
     me_on = r >= 0 && SH->alive; say("Media Engine: start %d, %s\n", r, me_on ? "running" : "NO ANSWER"); if (me_on) scePowerLock(0);

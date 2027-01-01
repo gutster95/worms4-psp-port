@@ -33,7 +33,8 @@ for the PSP by a converter on the PC, 16:9.
   feeds garbage pointers.
 * `bash tools/run/layout_all.sh 60`: trace, search for the best order of the hot code and of our C functions (`runtime/boot/own_order.txt`), translate again (after larger changes)
 * `bash tools/run/ab.sh image`: pictures of the translation in `build/before` against the one in `build/stage1`
-* `python converter/convert.py <iso> [--install <stick>]` or `convert.bat` (page): the user's PSP folder `output/PSP/GAME/W4MPSP`; loader built by `tools/run/build_release.sh`
+* `python converter/convert.py <iso> [--install <stick>]` or `convert.bat` (page): the user's PSP folder `output/PSP/GAME/W4MPSP`; loader built by `tools/run/build_release.sh` (`-DRELEASE`: no test switches, `switches.h`; the counter only with `fps.txt`)
+* `python tools/run/release.py <version>`: the zip for the GitHub release, loader ready built -> `build/release`. Texts of the release and the Reddit post: `docs/release`
 * Inside WSL (`GT2PSPDev`, toolchain `/opt/pspdev`): `tools/run/ranges.sh <hex start>:<hex length>` prints original code
 
 `seed.txt` picks the match: 1234 a light one, 777 a heavy one; judge by both, with `python -I tools/analysis/work.py <log>` (work per picture without waiting).

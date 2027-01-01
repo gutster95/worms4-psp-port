@@ -234,7 +234,7 @@ static void pool_back(void *o, u32 given, u32 used) { u32 d = ((given + 15) & ~1
 static const float *cut_m = model;                        /* matrix of what is being looked at */
 static float cut_least, cut_scale, cut_reach; static Strip *cuts; static int cut_state; static u32 cut_n, cut_pic, n_cut_tri, n_cut_pics, n_cut_full;
 static int cut_on(void) {                                      /* is there a view with perspective, and room for the pieces? */
-    if (cut_state < 0) return 0; if (!cut_state) { SceUID o = sceIoOpen("nocut.txt", PSP_O_RDONLY, 0); cut_state = 1; if (o >= 0) { sceIoClose(o); cut_state = -1; return 0; } if (!(cuts = gx_alloc(2 * NCUT * sizeof *cuts))) { cut_state = -1; say("no memory for cutting\n"); return 0; } sceKernelDcacheWritebackInvalidateRange(cuts, 2 * NCUT * sizeof *cuts); }
+    if (cut_state < 0) return 0; if (!cut_state) { SceUID o = test_open("nocut.txt"); cut_state = 1; if (o >= 0) { sceIoClose(o); cut_state = -1; return 0; } if (!(cuts = gx_alloc(2 * NCUT * sizeof *cuts))) { cut_state = -1; say("no memory for cutting\n"); return 0; } sceKernelDcacheWritebackInvalidateRange(cuts, 2 * NCUT * sizeof *cuts); }
     if (cut_pic != frame_no + 1) cut_pic = frame_no + 1, cut_n = 0; if (proj[11] != -1) return 0;
     { static float a, b, c; if (a != proj[0] || b != proj[10] || c != proj[14]) { a = proj[0]; b = proj[10]; c = proj[14]; cut_least = 7.4f * c / (b - 1) / a; cut_reach = (a + 8.45f) * 0.135f; } }
     { static float a, b, c; if (a != cut_m[0] || b != cut_m[1] || c != cut_m[2]) { a = cut_m[0]; b = cut_m[1]; c = cut_m[2]; cut_scale = sqrtf(a * a + b * b + c * c); } } return 1;
@@ -464,7 +464,7 @@ static Skinned *skin_set(const Src *q, u32 n, const u32 *list) {
 /* The points of a skinned set are computed by the Media Engine (skin_points in me.c), the main CPU only copies the bones into the record: they change with the next pose.
    noskin.txt: the main CPU does it. */
 static int skin_record(const Skinned *k, u8 *o, u32 ob, const u32 *list) {
-    static int off = -1; if (off < 0) { SceUID f = sceIoOpen("noskin.txt", PSP_O_RDONLY, 0); off = f >= 0; if (f >= 0) sceIoClose(f); } if (off || ((u32)o & 63)) return 0;
+    static int off = -1; if (off < 0) { SceUID f = test_open("noskin.txt"); off = f >= 0; if (f >= 0) sceIoClose(f); } if (off || ((u32)o & 63)) return 0;
     const u16 *slot = (u16 *)(list + 16); u32 **bone = *(u32 ***)(ob + 132), nb = list[6]; if (nb > 128) return 0; u32 *p = record(R_SKIN, W_SKIN + nb * 16, 0); if (!p) return 0;
     p[1] = (u32)o; p[2] = (u32)k->v; p[3] = k->nu; p += W_SKIN; for (u32 i = 0; i < nb; i++, p += 16) memcpy(p, bone[slot[i]] + 12, 64); st_skin += k->nu; return 1;
 }
@@ -635,6 +635,8 @@ void *gx_memory(u32 n);
 typedef struct { float c[4], edge; u32 b, strip, made, order; u16 n, gi, mat; u8 lit, ok; } LandItem;
 typedef struct { u32 list, first, n, n_in, mark; int sort; } LandList;
 static struct { u32 packs, nl, left, used; LandList l[NLISTS]; u16 nm, ns; u32 q[NLAND]; u16 ord[NLAND], in[NLAND]; LandItem it[NLAND]; struct { u32 a, lit, pic, list; } m[64]; float s[256][3]; } *land;
+static u32 land_pic;                                    /* the last picture with land in it: a match */
+#define FLAT (proj[5] > 3.7f && proj[5] < 3.8f && proj[11] == -1)      /* the camera of texts and displays */
 u32 land_fresh, n_land_slow, n_land_pics;
 static int land_same(const LandItem *k) {                      /* are the block, its material and its geometry still those of the table? */
     const u32 *w = (const u32 *)W32(k->b, 52); const Geo *g = geos + k->gi; if (!w || g->key[0] != (u32)w || W32(k->b, 56) != land->m[k->mat].a) return 0;
@@ -657,10 +659,10 @@ static void land_learn(LandList *l, LandItem *k, const u32 *tbl, u32 h_mat, u32 
 }
 /* visitor, list of blocks, their matrix as sphere and three axes: which are in view? 0: no table, the way without it. Else the block that stands for all (1: none in view) */
 u32 land_pick(u32 s, u32 list, const float *m, float k) {
-    static int state; if (!state) { SceUID o = sceIoOpen("noland.txt", PSP_O_RDONLY, 0); state = 1; if (o >= 0) { sceIoClose(o); state = -1; } }
+    static int state; if (!state) { SceUID o = test_open("noland.txt"); state = 1; if (o >= 0) { sceIoClose(o); state = -1; } }
     u32 n = W32(list, 24); const u32 *q = (const u32 *)(list + 64); if (state < 0 || run_off || !geos || n < 32 || n > NLAND) return 0;
     if (!land) { if (!(land = gx_memory(sizeof *land))) { state = -1; say("no memory for the table of the land\n"); return 0; } memset(land, 0, sizeof *land); say("table of the land: %u bytes, %u blocks\n", (unsigned)sizeof *land, (unsigned)n); }
-    static u32 seen; if (seen != frame_no) { seen = frame_no; land->left = 0; for (u32 i = 0; i < land->nl; i++) land->l[i].n_in = 0; if (land_fresh) land_fresh--; }
+    static u32 seen; land_pic = frame_no; if (seen != frame_no) { seen = frame_no; land->left = 0; for (u32 i = 0; i < land->nl; i++) land->l[i].n_in = 0; if (land_fresh) land_fresh--; }
     LandList *l = land->l, *le = l + land->nl; while (l < le && l->list != list) l++;
     if (land->packs != n_packs || land->nm > 60 || land->ns > 250 || (l < le && l->n != n) || (l == le && (land->nl == NLISTS || land->used + n > NLAND))) {        /* start again; what is already picked for this picture stays with the old way: only before the first list */
         if (land->left) return 0; FLE('L', land->packs); land->packs = n_packs; land->nl = land->nm = land->ns = land->used = 0; l = le = land->l; if (n > NLAND) return 0; }
@@ -792,7 +794,16 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
         for (u32 i = 0; i < ns; i++) if (sets[i][2] > 40) say(" %x:%u*%u", (unsigned)sets[i][0], (unsigned)sets[i][1], (unsigned)sets[i][2]); say("\n"); pics = ns = 0; memset(cnt, 0, sizeof cnt); memset(ver, 0, sizeof ver); } } }
 #endif
     if (!v) { v = pool(q.size * n); if (!v) return 0; build(&q, n, v); }
-    int lit = type & GU_NORMAL_8BIT ? (state[6] & 2) : 0; if (!head(lit, model, sx, sy, sz, G32(0x6f6d00))) return 0;
+    int lit = type & GU_NORMAL_8BIT ? (state[6] & 2) : 0; const float *at = model; float wide[16];
+    const int flat = FLAT; if (n <= (flat ? 64 : 24) && prim < 5 && proj[11] == -1 && fabsf(model[2]) + fabsf(model[6]) < 1e-3f && frame_no - land_pic <= 2 && (q.sh || q.ct == 4) && q.cn >= 3) {      /* the shade at the top when the turn changes lies in front of the camera as wide as the 4:3 picture: made as wide as this one.
+           And displays that wait beside the 4:3 picture would show their last pixels at the edge: left out */
+        const float k[3] = {q.sh ? sx / 32768 : 1, q.sh ? sy / 32768 : 1, q.sh ? sz / 32768 : 1}; float x0 = 1e9f, x1 = -1e9f; const u8 *a = q.pc;
+        for (u32 i = 0; i < n; i++, a += q.cs) { float p[3]; for (int j = 0; j < 3; j++) p[j] = (q.sh ? ((const s16 *)a)[j] : ((const float *)a)[j]) * k[j];
+            float w = -(model[2] * p[0] + model[6] * p[1] + model[10] * p[2] + model[14]), x = (model[0] * p[0] + model[4] * p[1] + model[8] * p[2] + model[12]) * proj[0]; if (w < 0.01f) { x1 = -1e9f; break; } x /= w; if (x < x0) x0 = x; if (x > x1) x1 = x; }
+        if (flat) { if (x1 > -1e8f && (x1 < -0.975f || x0 > 0.975f)) return 0; }
+        else if (x1 > 0.7f && x1 < 1.02f && fabsf(x0 + x1) < 0.01f) { memcpy(wide, model, 64); for (int i = 0; i < 16; i += 4) wide[i] *= 1.04f / x1; at = wide; same_matrix = 0; } }
+    if (!head(lit, at, sx, sy, sz, G32(0x6f6d00))) return 0;
+    if (at == wide) same_matrix = 0;
     float box[6]; if (!lo && n > 16 && n < 1000 && proj[11] == -1 && cut_state > 0) { if (src_box(&q, n, sx, sy, sz, box)) lo = box, hi = box + 3; }
     if (prim == 4) quads(type, q.size, n, v, lo, hi, edge, tab, sx, sy, sz); else if (!index && cut_draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type, n, 0, v, lo, hi, edge, tab, sx, sy, sz)) ; else draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type | (index ? GU_INDEX_16BIT : 0), n, index, v, lo, hi);
     return 0;
@@ -800,7 +811,9 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
 u32 gx_model(Frame *f, Ctx *c) { memcpy(model, (void *)f->r[4], 64); same_matrix = 0; return 0; }
 u32 gx_shader(Frame *f, Ctx *c) { state = (const u32 *)(f->r[31] - D == 0x3ce40c ? 0x816200 + D : f->r[4] + 128); return 0; }
 u32 gx_nolist(Frame *f, Ctx *c) { fixed_set = 1; return 0; }
-u32 gx_proj(Frame *f, Ctx *c) { memcpy(proj, (void *)f->r[5], 64); memcpy((void *)(f->r[4] + 8256), proj, 64); if (in_frame) projection(); return 0; }
+/* 16:9: the picture is 32% wider than the game's texts and displays were made for (tools/recomp/patches.py). The menus were drawn for televisions that cut off the edges and reach nearly to the
+   sides; the last 6% are stretched. Not in a match (there the land is drawn), where the displays have moved to the sides (converter, wide_displays). */
+u32 gx_proj(Frame *f, Ctx *c) { memcpy(proj, (void *)f->r[5], 64); if (FLAT && frame_no - land_pic > 2) proj[0] *= 1.06f; memcpy((void *)(f->r[4] + 8256), proj, 64); if (in_frame) projection(); return 0; }
 void gx_light0(Frame *f, Ctx *c) { light_list[0] = light_list[1] = 0; nlights = 0; lamb[0] = lamb[1] = lamb[2] = 0; }
 void gx_light(Frame *f, Ctx *c) { const float *d = (float *)f->r[4], *k = (float *)f->r[5], *a = (float *)f->r[6]; if (nlights > 2) return; light_list[0] = light_list[1] = 0; for (int i = 0; i < 3; i++) { ldir[nlights][i] = d[i]; lcol[nlights][i] = k[i]; lamb[i] += a[i]; } nlights++; }
 void gx_clear(Frame *f, Ctx *c) { clear_colour = *(u8 *)(f->r[5]) | ((u8 *)f->r[5])[1] << 8 | ((u8 *)f->r[5])[2] << 16 | 0xff000000; }
@@ -846,7 +859,11 @@ u32 gx_sprites(Frame *f, Ctx *c) {
         u32 c0 = ~0u, c1 = ~0u; if (col) { u32 k = col[i & many], m = i < lim ? 0 : mode; c0 = m == 2 || m == 3 ? ca : k; c1 = m == 1 || m == 3 ? cb : k; }
         float x = pos[0], y = pos[1], q = pos[2]; *v++ = (struct V){u0, v0, c0, x - xx - yx, y - xy - yy, q}; *v++ = (struct V){u1, v0, c0, x + xx - yx, y + xy - yy, q}; *v++ = (struct V){u0, v1, c1, x - xx + yx, y - xy + yy, q}; *v++ = (struct V){u1, v1, c1, x + xx + yx, y + xy + yy, q};
     }
-    pool_back(o, n * 80, (u32)((u8 *)v - (u8 *)o)); int k = v - o; if (!k) return 0; n_draw++; n_vert += k; if (head(0, model, 1, 1, 1, G32(0x6f6d00)))
+    pool_back(o, n * 80, (u32)((u8 *)v - (u8 *)o)); int k = v - o; if (!k) return 0;
+    if (proj[11] == -1 && frame_no - land_pic <= 2 && model[14] < -100) {      /* a text that waits beside the 4:3 picture: its last pixels would show at the edge */
+        float x0 = 1e9f, x1 = -1e9f; for (int i = 0; i < k; i++) { float x = (model[0] * o[i].x + model[4] * o[i].y + model[8] * o[i].z + model[12]) * proj[0] / -(model[2] * o[i].x + model[6] * o[i].y + model[10] * o[i].z + model[14]); if (x < x0) x0 = x; if (x > x1) x1 = x; }
+        if (x1 < -0.975f || x0 > 0.975f) return 0; }
+    n_draw++; n_vert += k; if (head(0, model, 1, 1, 1, G32(0x6f6d00)))
     { float lo[3], hi[3]; box_of(&o->x, 5, k, lo, hi); quads(GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 20, k, (u8 *)o, lo, hi, 1e9f, 0, 1, 1, 1); } return 0;
 }
 
@@ -855,13 +872,13 @@ u32 gx_sprites(Frame *f, Ctx *c) {
 static u32 gaps[256][2]; static volatile u32 n_gaps;      /* pictures that stood longer than two vblanks: when, how long, draws */
 extern int sceKernelVolatileMemTryLock(int, void **, int *), sceKernelVolatileMemUnlock(int);
 #endif
-static void shot(int n) { extern int testing; if (!testing) return; extern char home[]; char s[160]; static int on = -1; if (on < 0) { SceUID q = sceIoOpen("noshots.txt", PSP_O_RDONLY, 0); on = q < 0; if (q >= 0) sceIoClose(q); } if (!on) return;   /* noshots.txt: not over USB, large writes beside others put usbhostfs out of step */
+static void shot(int n) { extern int testing; if (!testing) return; extern char home[]; char s[160]; static int on = -1; if (on < 0) { SceUID q = test_open("noshots.txt"); on = q < 0; if (q >= 0) sceIoClose(q); } if (!on) return;   /* noshots.txt: not over USB, large writes beside others put usbhostfs out of step */
     snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, (void *)(0x44000000 + (frame_no - 1) % NFB * FB_SIZE), 512 * H * 2); sceIoClose(o); }
-void shot_of(u32 a, int n) { extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/noshots.txt", home); SceUID q = sceIoOpen(s, PSP_O_RDONLY, 0); if (q >= 0) { sceIoClose(q); return; } snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, (void *)(a | 0x40000000), 512 * H * 2); sceIoClose(o); }
+void shot_of(u32 a, int n) { extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/noshots.txt", home); SceUID q = test_open(s); if (q >= 0) { sceIoClose(q); return; } snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, (void *)(a | 0x40000000), 512 * H * 2); sceIoClose(o); }
 extern u32 *emu_prof; static u32 prof_from; static SceUID prof_block;
 #define PROF_BYTES 0x490000
 static void prof_start(void) {                                 /* only when profile.txt names the picture to start at */
-    static int at = -1; if (at < 0) { char b[12] = {0}, s[160]; extern char home[]; snprintf(s, sizeof s, "%s/profile.txt", home); SceUID i = sceIoOpen(s, PSP_O_RDONLY, 0); at = 0; if (i >= 0) { sceIoRead(i, b, 11); sceIoClose(i); sscanf(b, "%d", &at); } }
+    static int at = -1; if (at < 0) { char b[12] = {0}, s[160]; extern char home[]; snprintf(s, sizeof s, "%s/profile.txt", home); SceUID i = test_open(s); at = 0; if (i >= 0) { sceIoRead(i, b, 11); sceIoClose(i); sscanf(b, "%d", &at); } }
     if (!at || frame_no != (u32)at || emu_prof) return; prof_block = sceKernelAllocPartitionMemory(2, "prof", PSP_SMEM_Low, PROF_BYTES, 0); if (prof_block < 0) { say("no profile memory\n"); return; }
     u32 *p = sceKernelGetBlockHeadAddr(prof_block); memset(p, 0, PROF_BYTES); prof_from = frame_no; emu_prof = p;
 }
@@ -890,11 +907,18 @@ void gx_begin(Frame *f, Ctx *c) {
     sp = sp_sent = streams[frame_no & 1]; out_n = state_n = 0; if (me_on) me_begin(sp); sceGuCallList(outs[frame_no & 1]); { u32 *p = record(R_START, W_START, 0); p[1] = (u32)outs[frame_no & 1]; } projection();
 }
 /* FPS counter, the same as in the other ports: 3x5 font at 2x, top right, drawn by the CPU into the finished picture.
-   Counts pictures really drawn; the longest interval goes to the log. The file "nofps.txt" switches it off. */
+   Counts pictures really drawn; the longest interval goes to the log. The file "nofps.txt" switches it off; in the release "fps.txt" switches it on. */
 static u32 gate_us; static int fps_on = -1; static u32 fps_t0, fps_last, fps_n, fps_worst, fps_show;
 static void fps_count(void) {
     u32 now = sceKernelGetSystemTimeLow(), d;
-    if (fps_on < 0) { SceUID o = sceIoOpen("nofps.txt", PSP_O_RDONLY, 0); fps_on = o < 0; if (o >= 0) sceIoClose(o); fps_t0 = fps_last = now; }
+    if (fps_on < 0) {       /* with the whole path: this is a thread of the game, a bare name is not found from there in PPSSPP */
+        extern char home[]; char h[160];
+#ifdef RELEASE
+        snprintf(h, sizeof h, "%s/fps.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); fps_on = o >= 0;
+#else
+        snprintf(h, sizeof h, "%s/nofps.txt", home); SceUID o = test_open(h); fps_on = o < 0;
+#endif
+        if (o >= 0) sceIoClose(o); fps_t0 = fps_last = now; }
     if (!n_draw) return;
     st_draw += n_draw; st_vert += n_vert; st_ge += ge_us; d = now - fps_last; fps_last = now; fps_n++; if (d > fps_worst) fps_worst = d; { extern void time_picture(u32, u32); time_picture(d, n_draw); }
     { static u32 all, most, over, n; u32 w = d - idle_us - gate_us; gate_us = 0; if ((s32)w < 0) w = 0; all += w; n++; if (w > most) most = w; over += w > 33366;       /* without the waiting for the screen: what the CPU really had to do */
@@ -947,7 +971,7 @@ static int show_thread(SceSize n, void *a) {
     return 0;
 }
 static void show_start(void) {
-    extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/ahead.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); ahead = 2; if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); if (t >= '0' && t <= '2') ahead = t - '0'; }
+    extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/ahead.txt", home); SceUID o = test_open(h); ahead = 2; if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); if (t >= '0' && t <= '2') ahead = t - '0'; }
     if (ahead) { SceUID t = sceKernelCreateThread("show", show_thread, 0x11, 0x1000, THREAD_ATTR_USER, 0); if (t < 0) ahead = 0; else sceKernelStartThread(t, 0, 0); }
 }
 static int swap_vc = -1;
@@ -966,7 +990,7 @@ u32 show_time(void) {
 /* The old way (ahead.txt 0). A switch takes effect with the next vblank. Two of them before it would leave the third buffer on screen, the one the GE gets next:
    so at most one switch per vblank. novsync.txt: only count, do not wait. */
 static void present(void *fb) {
-    static int wait = -1; if (wait < 0) { SceUID o = sceIoOpen("novsync.txt", PSP_O_RDONLY, 0); wait = o < 0; if (o >= 0) sceIoClose(o); }
+    static int wait = -1; if (wait < 0) { SceUID o = test_open("novsync.txt"); wait = o < 0; if (o >= 0) sceIoClose(o); }
     n_swaps++; if ((int)sceDisplayGetVcount() == swap_vc) { n_early++; if (wait) { u32 t = sceKernelGetSystemTimeLow(); sceDisplayWaitVblankStart(); idle_us += sceKernelGetSystemTimeLow() - t; } }
     sceDisplaySetFrameBuf(fb, 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); swap_vc = sceDisplayGetVcount();
 }
@@ -980,7 +1004,7 @@ void gx_end(Frame *f, Ctx *c) {
     if (wd_stop == 1) { wd_stop = 2; sceGuFinish(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); say("ending between two pictures\n"); report_hang(); sceDisplayWaitVblankStart(); finish(); }
     if (!in_frame) return;
     {   /* brake.txt: the work of every picture of a match takes that many percent longer; the emulator then behaves like the PSP (120) */
-        static int brake = -1; if (brake < 0) { brake = 0; extern char home[]; char h[160] = {0}, b[8] = {0}; snprintf(h, sizeof h, "%s/brake.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, b, 7); sceIoClose(o); sscanf(b, "%d", &brake); } }
+        static int brake = -1; if (brake < 0) { brake = 0; extern char home[]; char h[160] = {0}, b[8] = {0}; snprintf(h, sizeof h, "%s/brake.txt", home); SceUID o = test_open(h); if (o >= 0) { sceIoRead(o, b, 7); sceIoClose(o); sscanf(b, "%d", &brake); } }
         if (brake > 0 && n_draw > 300) { u32 t = sceKernelGetSystemTimeLow(), w = t - t_frame - idle_us; if (w < 200000) while (sceKernelGetSystemTimeLow() - t < w * brake / 100) ; } }
 #if defined VERTLOG || defined GUARDLOG
     { extern unsigned vl_pic; vl_pic = frame_no; }
@@ -988,7 +1012,7 @@ void gx_end(Frame *f, Ctx *c) {
     if (skin_size) { if (skin_top) *skin_size = 0xee000000 | ((skin_top + 2047) / 2048 - 1) << 10 | 511; else *skin_kick = 0; }
     in_frame = 0; records_end(); fps_count(); sceGuFinish(); u32 now = sceKernelGetSystemTimeLow(); hist[frame_no & 63].cpu = now - t_frame; hist[frame_no & 63].busy = now - t_frame - idle_us; idle_us = 0; hist[frame_no & 63].draws = n_draw; hist[frame_no & 63].verts = n_vert;
     {   /* too much work for 30 pictures a second? Then particles and changing displays go at half rate (fast.c). load.txt: 0 never, 1 always */
-        static int fix = -2; static u32 load; if (fix == -2) { fix = -1; extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/load.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); fix = t == '1'; } }
+        static int fix = -2; static u32 load; if (fix == -2) { fix = -1; extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/load.txt", home); SceUID o = test_open(h); if (o >= 0) { char t = 0; sceIoRead(o, &t, 1); sceIoClose(o); fix = t == '1'; } }
         u32 w = hist[frame_no & 63].busy; if (w > 60000) w = 60000; busy_us = w; load += (s32)(w - load) / 8; if (load > 30500) gx_over = 1; else if (load < 26000) gx_over = 0; if (gx_over && load > 34000) gx_over = 2; else if (gx_over == 2 && load < 31500) gx_over = 1;
         if (hist[frame_no & 63].busy > 500000) load = 40000, gx_over = 2;       /* the picture a map was loaded in: the next ones are dear, everything is new */
         if (fix >= 0) gx_over = fix; n_over += !!gx_over; }

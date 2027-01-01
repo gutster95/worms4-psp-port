@@ -9,7 +9,7 @@
 extern u32 gx_pictures(void);
 static struct { u32 at, mask, n, lx, ly, psp; } keys[128]; static int nkeys = -1;
 static void load_keys(void) {
-    static char b[4096]; nkeys = 0; SceUID f = sceIoOpen("keys.txt", PSP_O_RDONLY, 0); if (f < 0) return; int n = sceIoRead(f, b, sizeof b - 1); sceIoClose(f); b[n > 0 ? n : 0] = 0;
+    static char b[4096]; nkeys = 0; SceUID f = test_open("keys.txt"); if (f < 0) return; int n = sceIoRead(f, b, sizeof b - 1); sceIoClose(f); b[n > 0 ? n : 0] = 0;
     for (char *p = b; *p && nkeys < 128; ) { unsigned a, m, l, x = 128, y = 128; int q = *p == 'p'; if (q) p++; keys[nkeys].psp = q; if (sscanf(p, "%u %x %u %u %u", &a, &m, &l, &x, &y) >= 3) { keys[nkeys].at = a; keys[nkeys].mask = m; keys[nkeys].n = l; keys[nkeys].lx = x; keys[nkeys++].ly = y; } while (*p && *p != '\n') p++; if (*p) p++; }
     say("%d recorded inputs\n", nkeys);
 }

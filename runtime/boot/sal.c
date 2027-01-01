@@ -63,7 +63,7 @@ void snd_start(void) {
     if (!m) { extern int sceKernelVolatileMemTryLock(int, void **, int *); int z; if (sceKernelVolatileMemTryLock(0, &m, &z) < 0) m = 0; }
 #endif
     say("sound memory: %x, %p, %x bytes\n", r, m, size); if (!m) { snd_quiet = 1; return; } memset(m, 0, SPU_SIZE); sceKernelDcacheWritebackInvalidateRange(m, SPU_SIZE); spu_mem = (u32)m;
-    iso = sceIoOpen("disc/disc.iso", PSP_O_RDONLY, 0); rec = sceIoOpen("snddump.txt", PSP_O_RDONLY, 0); if (rec >= 0) { sceIoClose(rec); rec = sceIoOpen("sound.raw", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); }
+    iso = sceIoOpen("disc/disc.iso", PSP_O_RDONLY, 0); rec = test_open("snddump.txt"); if (rec >= 0) { sceIoClose(rec); rec = sceIoOpen("sound.raw", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); }
     sceKernelDcacheWritebackInvalidateRange(&snd_shared, sizeof snd_shared); wake = sceKernelCreateSema("snd", 0, 0, 1, 0);
     SceUID t = sceKernelCreateThread("load", loader, 0x17, 0x2000, THREAD_ATTR_USER, 0); sceKernelStartThread(t, 0, 0); t = sceKernelCreateThread("sound", player, 0x10, 0x2000, THREAD_ATTR_USER, 0); sceKernelStartThread(t, 0, 0);
 }

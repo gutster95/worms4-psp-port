@@ -361,8 +361,8 @@ void time_report(u32 pictures) {
 }
 void hooks_install(void) {
     { extern void fast_init(void); fast_init(); }
-    { SceUID o = sceIoOpen("seed.txt", PSP_O_RDONLY, 0); char t[12] = {0}; unsigned v = 0; if (o >= 0) { sceIoRead(o, t, 11); sceIoClose(o); sscanf(t, "%u", &v); seed = v; } }
-    { SceUID o = sceIoOpen("map.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, map_name, sizeof map_name - 1); sceIoClose(o); map_name[strcspn(map_name, "\r\n ")] = 0; } }
+    { SceUID o = test_open("seed.txt"); char t[12] = {0}; unsigned v = 0; if (o >= 0) { sceIoRead(o, t, 11); sceIoClose(o); sscanf(t, "%u", &v); seed = v; } }
+    { SceUID o = test_open("map.txt"); if (o >= 0) { sceIoRead(o, map_name, sizeof map_name - 1); sceIoClose(o); map_name[strcspn(map_name, "\r\n ")] = 0; } }
     for (unsigned i = 0; i < sizeof direct / sizeof *direct; i++) { u32 *t = (u32 *)(direct[i].a + D); t[0] = 2u << 26 | ((u32)direct[i].to >> 2 & 0x3ffffff); t[1] = 0; }
     u32 *p = (u32 *)HOOK_CODE;
     for (unsigned i = 0; i < sizeof observers / sizeof *observers; i++) {
@@ -376,7 +376,7 @@ void hooks_install(void) {
     for (unsigned i = 0; i < sizeof light / sizeof *light; i++) { PATCH(light[i].a); u32 back = (u32)(p + 6);
         *p++ = 0x3c190000 | back >> 16; *p++ = 0x37390000 | (back & 0xffff); AT(light[i].o); JUMP(obs_tramp); *p++ = 0; *p++ = w0; *p++ = w1; JUMP(t + 2); *p++ = 0; }
     { PATCH(0x3cc9f0); AT(&fixed_set); *p++ = 0xac200000; *p++ = w0; *p++ = w1; JUMP(t + 2); *p++ = 0; }       /* starts a vertex set: fixed_set = 0 */
-    char left[256] = {0}; SceUID slow = sceIoOpen("slow.txt", PSP_O_RDONLY, 0); if (slow >= 0) { sceIoRead(slow, left, sizeof left - 1); sceIoClose(slow); }    /* empty: all of fast[], else the addresses to leave out */
+    char left[256] = {0}; SceUID slow = test_open("slow.txt"); if (slow >= 0) { sceIoRead(slow, left, sizeof left - 1); sceIoClose(slow); }    /* empty: all of fast[], else the addresses to leave out */
     for (unsigned i = 0; i < sizeof quick / sizeof *quick && !(slow >= 0 && !left[0]); i++) { char h[12]; snprintf(h, sizeof h, "%x", (unsigned)quick[i].a); if (strstr(left, h) || strstr(left, "quick")) { say("left out: %s\n", h); continue; }
         if (quick[i].a == 0x2d36d8) { extern int camera_step(void); if (!camera_step()) { say("camera: other code than expected, left as it is\n"); continue; } }
         u32 *t = (u32 *)(quick[i].a + D); 
@@ -406,16 +406,16 @@ void hooks_install(void) {
     for (unsigned k = 0, nh = sizeof hooks / sizeof *hooks; k < nh + (slow >= 0 && !left[0] ? 0 : NF); k++) {
         if (k >= nh && left[0]) { char h[12]; snprintf(h, sizeof h, "%x", (unsigned)fast[k - nh].a); if (strstr(left, h)) { say("left out: %s\n", h); continue; } }
         PATCH(k < nh ? hooks[k].a : fast[k - nh].a); (void)w0; (void)w1; AT(k < nh ? hooks[k].h : fast[k - nh].h); JUMP(hook_tramp); *p++ = 0; }
-    { SceUID o = sceIoOpen("timed.txt", PSP_O_RDONLY, 0); static char t[1024]; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }
+    { SceUID o = test_open("timed.txt"); static char t[1024]; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }
         for (char *q = t; *q && ntm < NT;) { char *e; u32 a = strtoul(q, &e, 16); if (e == q) break; q = e; tm[ntm].a = a; u32 *w = (u32 *)(moved(a) + D); int j0 = w[0] >> 26 == 2, j1 = w[1] >> 26 == 2, k = j0 ? 2 : j1 ? 3 : 2; u32 o3[3] = {w[0], w[1], w[2]}; { int bad = 0; for (int i = 0; i < k; i++) { u32 o = o3[i] >> 26; if (!(i == 0 && j0) && !(i == 1 && (j0 || j1)) && ((o >= 4 && o <= 7) || (o >= 20 && o <= 23) || o == 1 || (o3[i] & 0xfc00003e) == 8 || (o == 17 && (o3[i] >> 21 & 31) == 8))) bad = 1; } if (bad) { say("%06x starts with a branch, not timed\n", (unsigned)a); continue; } }
             w[0] = 2u << 26 | ((u32)p >> 2 & 0x3ffffff); w[1] = 0; u32 back = (u32)(p + 7);
             *p++ = 0x3c190000 | back >> 16; *p++ = 0x37390000 | (back & 0xffff); AT(o_time); JUMP(obs_tramp); *p++ = 0x24180000 | ntm++; *p++ = 0; for (int i = 0; i < k; i++) *p++ = o3[i]; if (!j0 && !j1) { JUMP(w + 2); *p++ = 0; } } }
-    { SceUID o = sceIoOpen("args.txt", PSP_O_RDONLY, 0); char t[12] = {0}; if (o >= 0) { sceIoRead(o, t, 11); sceIoClose(o); arg_fn = strtoul(t, 0, 16); } }
-    { SceUID o = sceIoOpen("tasks.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoClose(o); task_watch = 1; } }
-    { extern int hud_off; SceUID o = sceIoOpen("nohud.txt", PSP_O_RDONLY, 0); if (o >= 0) { char t[12] = {0}; sceIoRead(o, t, 11); sceIoClose(o); extern int hud_only; sscanf(t, "%d %d", &hud_off, &hud_only);       /* second number: only this part */ } }
-    { extern int cam_all; SceUID o = sceIoOpen("cam2.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoClose(o); cam_all = 1; } }
-    { extern int rays_all; SceUID o = sceIoOpen("rays.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoClose(o); rays_all = 1; } }
-    { SceUID o = sceIoOpen("kids.txt", PSP_O_RDONLY, 0); static char t[800]; int seen = 0, lost = 0; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }
+    { SceUID o = test_open("args.txt"); char t[12] = {0}; if (o >= 0) { sceIoRead(o, t, 11); sceIoClose(o); arg_fn = strtoul(t, 0, 16); } }
+    { SceUID o = test_open("tasks.txt"); if (o >= 0) { sceIoClose(o); task_watch = 1; } }
+    { extern int hud_off; SceUID o = test_open("nohud.txt"); if (o >= 0) { char t[12] = {0}; sceIoRead(o, t, 11); sceIoClose(o); extern int hud_only; sscanf(t, "%d %d", &hud_off, &hud_only);       /* second number: only this part */ } }
+    { extern int cam_all; SceUID o = test_open("cam2.txt"); if (o >= 0) { sceIoClose(o); cam_all = 1; } }
+    { extern int rays_all; SceUID o = test_open("rays.txt"); if (o >= 0) { sceIoClose(o); rays_all = 1; } }
+    { SceUID o = test_open("kids.txt"); static char t[800]; int seen = 0, lost = 0; if (o >= 0) { sceIoRead(o, t, sizeof t - 1); sceIoClose(o); }
         for (char *q = t; *q;) { char *e; u32 a = strtoul(q, &e, 16), b; if (e == q) break; b = strtoul(e, &q, 16); b = moved_end(a, b); a = moved(a);
             for (; a < b; a += 4) { u32 *w = (u32 *)(a + D), v = *w; int jr = v >> 26 == 0 && (v & 0x3f) == 9 && (v >> 21 & 31) && v != 0x0020f809;   /* not the call of the instruction helper */ if (v >> 26 != 3 && !jr) { if (v >> 26 == 2 && ((v & 0x3ffffff) << 2) >= STUBS) lost++; continue; }
                 seen++; *w = 3u << 26 | ((u32)p >> 2 & 0x3ffffff); u32 to = (v & 0x3ffffff) << 2; if (jr) { *p++ = (v >> 21 & 31) << 21 | 24 << 11 | 0x21; *p++ = 0; } else { *p++ = 0x3c180000 | to >> 16; *p++ = 0x37180000 | (to & 0xffff); }
