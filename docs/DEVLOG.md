@@ -420,3 +420,14 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
   StormTheCastle 4:3 worst 22, 16:9 worst 21 (another run 23), about 1 to 3 ms more work in the heavy seconds; ReSubmission 4:3 worst 22, 16:9 worst 24 and 23, no clear difference.
 * The converter did not notice changes of a few bytes in `disc.iso` when it put the folder together (it compares samples of large files). The image now starts with a hash of what it was made from.
 * Looked at in PPSSPP: matches on six maps, menus, dialogs, pause menu, weapon panel, first person, view from above, the tutorial's scene with subtitles. Not seen yet: the briefing box of a mission. On the PSP: StormTheCastle and ReSubmission.
+
+## 1 Jan 2027: after the 16:9 picture (PSP, 444 MHz, scripted match, seconds 13 to 31, work per picture)
+* StormTheCastle 34.4 -> 32.0 ms on average, worst second 43 -> 40; ReSubmission 34.0 -> 30.7 ms, worst second 46 -> 41. Two runs of the same build differ by up to 1 ms.
+* Order of the code searched again (`layout_all.sh 90`, trace on StormTheCastle): 20,300 -> 12,500 simulated misses a picture; the largest part on ReSubmission (34.0 -> 31.4).
+* Collision: of about 100 rays and 100 flights a picture against a piece of the land, 9 and 7 of 10 miss its box. Found out before the walls are sorted (`ray_misses`, `path_misses`): 33.5 -> 32.4 and 31.4 -> 30.7 ms.
+  `COLCHECK` on the PSP: 100,000 calls, none differs from the original.
+* Figures no longer get a box: it was made of the points at rest and they are not cut. Boxes of particles by the vector unit. Edge lengths of new sets are spread over the first pictures (`edge_due`). Each below the noise.
+* Looked at and left: `EXTRA=-DMEMLOG` (with `nome.txt`) shows that over 90 % of the vertices already come from the video memory; running code outside the hot area is 6 % in 335 functions.
+* An explosion costs 13 ms more than a calm scene, spread over about 60 places with 0.6 ms at most. Less is only possible by drawing less.
+* Profiles need `build/w4boot.nm` of the same build. With an old one the names are wrong: a function shown with 5 % took 0.8 %.
+* Never translate while `layout_all.sh` runs: it builds a tracing version in the same folders.

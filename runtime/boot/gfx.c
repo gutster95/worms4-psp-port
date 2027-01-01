@@ -749,6 +749,8 @@ static __attribute__((noinline)) int src_box(const Src *q, u32 n, float sx, floa
     if (!q->sh && !(q->cs & 3)) { box_of((const float *)a, q->cs / 4, n, o, o + 3); return 1; }
     for (u32 i = 0; i < n; i++, a += q->cs) for (int x = 0; x < 3; x++) { float z = (q->sh ? ((const s16 *)a)[x] : ((const float *)a)[x]) * s[x]; if (z < o[x]) o[x] = z; if (z > o[3 + x]) o[3 + x] = z; } return 1;
 }
+/* The first second after loading has hundreds of new sets: 2000 corners a picture, or one larger set. Until then a set counts as one with long edges, as in its first pictures. */
+static int edge_due(const Kept *k, u32 n) { static u32 pic, sum; if (k->edge >= 0 || frame_no - k->born <= 3) return 0; if (pic != frame_no) { pic = frame_no; sum = 0; } if (sum && sum + n > 2000) return 0; sum += n; return 1; }
 u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primitive, first, count, saved list) */
     u32 prim = f->r[4], first = f->r[5], n = f->r[6], fmt = G32(0x6f6d10); const float *lo = 0, *hi = 0; Src q = {(u8 *)G32(0x6f6d14), (u8 *)G32(0x6f6d18), (u8 *)G32(0x6f6d1c), (u8 *)G32(0x6f6d20)};
     q.ct = fmt >> 24 & 15; q.cn = fmt >> 28 & 15; q.tt = fmt >> 16 & 15; q.tn = fmt >> 20 & 15; q.rt = fmt >> 8 & 15; q.rn = fmt >> 12 & 15; q.nt = fmt & 15; q.nn = fmt >> 4 & 15;
@@ -772,7 +774,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
         if (t < 8) k->used = frame_no;
         n_nokeep += t == 8;
         if (t < 8 && k->v && rec_n >= 0) move_up(k, h, ((q.size * n + 15) & ~15u) + k->tab);
-        if (fixed_set && t < 8 && k->v && k->changes <= 3 && rec_n < 0 && ((frame_no + h) & 7)) { n_hit++; v = k->v; lo = k->lo; hi = k->hi; if (k->edge < 0 && frame_no - k->born > 3) kept_edge(k, &q, n, prim, sx, sy, sz); edge = k->edge < 0 ? 1e9f : k->edge; tab = k->tab != 0 && k->edge >= 0; goto live; }   /* marked as fixed by the game */
+        if (fixed_set && t < 8 && k->v && k->changes <= 3 && rec_n < 0 && ((frame_no + h) & 7)) { n_hit++; v = k->v; lo = k->lo; hi = k->hi; if (edge_due(k, n)) kept_edge(k, &q, n, prim, sx, sy, sz); edge = k->edge < 0 ? 1e9f : k->edge; tab = k->tab != 0 && k->edge >= 0; goto live; }   /* marked as fixed by the game */
         u32 sig = pick(q.pc, q.cs * n) + pick(q.pt, q.ts * n) * 3 + pick(q.pr, q.rs ? q.rs * n : 4) * 5 + pick(q.pn, q.ns * n) * 7;
         u32 full = 0; int look = !fixed_set && t < 8 && (!k->v || ((frame_no + h) & 15) == 0 || k->sig != sig);
         if (look) { full = whole(q.pc, q.cs * n) + whole(q.pt, q.ts * n) * 3 + whole(q.pr, q.rs ? q.rs * n : 4) * 5 + whole(q.pn, q.ns * n) * 7; if (k->v && k->full != full) sig ^= 0x55555555 & -(k->sig == sig); }
@@ -787,7 +789,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
                 const u8 *pc = q.pc; float sc[3] = {sx / 32768, sy / 32768, sz / 32768}; for (u32 i = 0; i < n; i++, pc += q.cs) for (int a = 0; a < 3; a++) { float z = q.sh ? ((s16 *)pc)[a] * sc[a] : ((float *)pc)[a]; if (z < k->lo[a]) k->lo[a] = z; if (z > k->hi[a]) k->hi[a] = z; }
     k->edge = -1; k->tab = tab; }
         } else n_hit++;
-        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set) { kept_edge(k, &q, n, prim, sx, sy, sz); rec_add(k, type, sx, sy, sz, prim == 4); } else if (k->edge < 0 && frame_no - k->born > 3) kept_edge(k, &q, n, prim, sx, sy, sz); lo = k->lo; hi = k->hi; if (k->edge < 0 && frame_no - k->born > 3) kept_edge(k, &q, n, prim, sx, sy, sz); edge = k->edge < 0 ? 1e9f : k->edge; tab = k->tab != 0 && k->edge >= 0; }
+        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set) { kept_edge(k, &q, n, prim, sx, sy, sz); rec_add(k, type, sx, sy, sz, prim == 4); } else if (edge_due(k, n)) kept_edge(k, &q, n, prim, sx, sy, sz); lo = k->lo; hi = k->hi; if (edge_due(k, n)) kept_edge(k, &q, n, prim, sx, sy, sz); edge = k->edge < 0 ? 1e9f : k->edge; tab = k->tab != 0 && k->edge >= 0; }
     }
 #ifdef WHY
     static u32 why_n; if (!v && n_draw > 900 && (frame_no % 50) < 2 && why_n < 700) { why_n++; say("WHY pic %u set %x %x %x %x n %u prim %u fmt %x fixed %d small %d rec %d room %d\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)prim, (unsigned)fmt, fixed_set, q.small, rec_n, in_ram.full_at == frame_no); }
