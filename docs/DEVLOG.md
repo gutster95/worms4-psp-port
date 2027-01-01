@@ -383,3 +383,6 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
   (`d_read`), whole buffers past the buffer (`n_bread`). All 2576 files compared with the disc: equal. Packed data still works, the old way.
 * `madd` with three registers went to the C helper (300,000 calls for a map in 1972bc, 267980, 266bb0): now `madd` and `mflo`. `diffcmp.sh`: 929 functions, none worse. `-DEMUHIST` lists the places that ask the helper.
 * The loading screen showed 10 pictures a second because it waited for 6 vblanks between two; now 30, price 0.1 to 0.2 s.
+* Half of the time is waiting for memory. Order of the code searched again, now with our 135 C functions in the search: 21,200 -> 12,300 misses of the instruction cache per picture in the model.
+  PSP, quiet end of the run: StormTheCastle 33 to 34 -> 31 to 32 ms, ReSubmission 34 to 35 -> 32 to 34 ms. The worst second of the explosions stays at 44 to 47 ms (21 to 23 pictures a second):
+  nothing stands out there any more, it is everything together (shapes of the crater, figures, particles, light).

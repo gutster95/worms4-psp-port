@@ -79,6 +79,10 @@ records of the current one point into it.
 for each list, the draws come from the table as `R_RUN` records; the Media Engine tests each strip against the view as always. An 8th of the blocks is compared with the game in every picture, all of them when a
 crater has made new shapes (`n_surface` sets `land_fresh`). New or changed blocks go the long way (`n_shape`), so does each one every 32nd picture. `geo_pack` makes the table start again. `noland.txt`: off.
 
+### Order of our own functions
+Every C function has a section of its own; `own_order.txt` says which come first in the program and in what order (`ordered.ld` is made from it). `layout_all.sh` searches the order of the game's hot code and of these together.
+Without it a few lines more in `gx_draw` made every picture 4 ms longer, because other functions then shared places in the instruction cache.
+
 ### Triangles close to the camera
 The GE only cuts at the near plane. A triangle that after that still has a corner more than 2048 pixels beside the middle is left out as a whole: a wall or a beam right in front of the camera
 vanished for some pictures (the PS2 game cut such triangles itself). `cut_draw` and `cut_strip` in `gfx.c` find them and cut them at the near plane and a little outside the view.
