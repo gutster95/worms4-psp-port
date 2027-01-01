@@ -428,6 +428,7 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
   `COLCHECK` on the PSP: 100,000 calls, none differs from the original.
 * Figures no longer get a box: it was made of the points at rest and they are not cut. Boxes of particles by the vector unit. Edge lengths of new sets are spread over the first pictures (`edge_due`). Each below the noise.
 * Looked at and left: `EXTRA=-DMEMLOG` (with `nome.txt`) shows that over 90 % of the vertices already come from the video memory; running code outside the hot area is 6 % in 335 functions.
-* An explosion costs 13 ms more than a calm scene, spread over about 60 places with 0.6 ms at most. Less is only possible by drawing less.
+* An explosion costs 13 ms more than a calm scene, spread over about 60 places with 0.6 ms at most. Fewer particles do not help:
+  with none drawn at all StormTheCastle takes 32.6 ms against 32.0 (noise), so the effects stay as they are.
 * Profiles need `build/w4boot.nm` of the same build. With an old one the names are wrong: a function shown with 5 % took 0.8 %.
 * Never translate while `layout_all.sh` runs: it builds a tracing version in the same folders.
