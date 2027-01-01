@@ -397,7 +397,6 @@ void hooks_install(void) {
       if (i < 24) q[i] = (q[i] & 0xfc000000) | ((u32)mesh_seen >> 2 & 0x3ffffff); else say("MESHCHECK: other code\n"); }
 #endif
     if (!(slow >= 0 && !left[0]) && !strstr(left, "carve")) { extern int carve_hook(void); if (!carve_hook()) say("explosions: other code than expected, left as it is\n"); }
-    { extern int osk_hook(void); if (!osk_hook()) say("keyboard: other code than expected, the game keeps its own\n"); }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "walk")) { extern int walk_hook(void); if (!walk_hook()) say("walk map: other code than expected, left as it is\n"); }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "22ec10")) { extern void emitter_hook(void); emitter_hook(); }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "4f4bf0")) {      /* malloc: only the search in its middle is replaced */

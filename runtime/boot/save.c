@@ -6,26 +6,35 @@
 #include <pspdisplay.h>
 #include <psputility.h>
 #include <string.h>
+#include <stdio.h>
 #include "boot.h"
 #include "save_icon.h"
 #define CARD_MAX 0x20040                                        /* the game's file has always 128 KB (PS2.SaveSize) */
 enum { INFO = 1, OPEN, CLOSE, SEEK, READ, WRITE, FLUSH = 10, MKDIR, FORMAT = 16 };
-extern void *gx_memory(u32 n);
+extern void *gx_memory(u32 n), gx_release(void *p); extern char home[];
 typedef struct { u32 magic, size, sum, made; } Head;            /* made: the directory of the game exists on the card */
 static struct { Head h; u8 data[]; } *card; static int asked, cmd, result, changed, was_told;
 static struct { u8 used, real, wrote; u32 pos, size; } file[4];
 static SceUtilitySavedataParam sp __attribute__((aligned(64)));
 
 static u32 check(void) { u32 h = 2166136261u; for (u32 i = 0; i < card->h.size; i++) h = (h ^ card->data[i]) * 16777619u; return h; }
-static int utility(SceSize n, void *arg) {
-    int mode = *(int *)arg; memset(&sp, 0, sizeof sp);
+/* the background of the savegame in the PSP's menu: the one of the program itself (PIC1.PNG in EBOOT.PBP). Without it the savegame just has none */
+static void *background(u32 *size) {
+    char name[160]; u32 head[10]; void *b = 0; snprintf(name, sizeof name, "%s/EBOOT.PBP", home); SceUID f = sceIoOpen(name, PSP_O_RDONLY, 0); if (f < 0) return 0;
+    if (sceIoRead(f, head, sizeof head) == sizeof head && head[0] == 0x50425000) {
+        u32 n = head[7] - head[6]; if (n && n <= 400000 && (b = gx_memory((n + 63) & ~63))) { sceIoLseek32(f, head[6], PSP_SEEK_SET); if (sceIoRead(f, b, n) != (int)n) { gx_release(b); b = 0; } else *size = n; }
+    }
+    sceIoClose(f); return b;
+}
+static int dialog(int mode, void *back, u32 back_size) {
+    memset(&sp, 0, sizeof sp);
     sp.base.size = (unsigned)((char *)&sp.utilityData - (char *)&sp) + sizeof sp.utilityData;       /* without the fields of later firmware: the real PSP refuses the full size (80110388) */
     sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_LANGUAGE, &sp.base.language); sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_UNKNOWN, &sp.base.buttonSwap);
     sp.base.graphicsThread = 0x11; sp.base.accessThread = 0x13; sp.base.fontThread = 0x12; sp.base.soundThread = 0x10;
     sp.mode = mode; sp.overwrite = 1; strcpy(sp.gameName, "W4MPSP000"); strcpy(sp.saveName, "SAVE0"); strcpy(sp.fileName, "SAVE.BIN");
     sp.dataBuf = card; sp.dataBufSize = CARD_MAX; sp.dataSize = mode == PSP_UTILITY_SAVEDATA_AUTOSAVE ? sizeof(Head) + card->h.size : CARD_MAX;
     strcpy(sp.sfoParam.title, "Worms 4: Mayhem (PSP port)"); strcpy(sp.sfoParam.savedataTitle, "Saved game"); strcpy(sp.sfoParam.detail, "Progress, teams and settings."); sp.sfoParam.parentalLevel = 1;
-    sp.icon0FileData.buf = (void *)save_icon; sp.icon0FileData.bufSize = sp.icon0FileData.size = sizeof save_icon; sp.focus = PSP_UTILITY_SAVEDATA_FOCUS_LATEST;
+    sp.icon0FileData.buf = (void *)save_icon; sp.icon0FileData.bufSize = sp.icon0FileData.size = sizeof save_icon; if (back) { sp.pic1FileData.buf = back; sp.pic1FileData.bufSize = sp.pic1FileData.size = back_size; } sp.focus = PSP_UTILITY_SAVEDATA_FOCUS_LATEST;
     int r = sceUtilitySavedataInitStart(&sp); if (r < 0) { sp.base.result = r; return 0; }
     for (int i = 0; i < 60 * 30; i++) {
         int s = sceUtilitySavedataGetStatus(); if (s == PSP_UTILITY_DIALOG_VISIBLE) sceUtilitySavedataUpdate(1); else if (s == PSP_UTILITY_DIALOG_QUIT) sceUtilitySavedataShutdownStart(); else if (s == PSP_UTILITY_DIALOG_NONE) return 0;
@@ -33,19 +42,26 @@ static int utility(SceSize n, void *arg) {
     }
     sp.base.result = -1; return 0;
 }
+static int utility(SceSize n, void *arg) {
+    int mode = *(int *)arg; u32 size = 0; void *back = mode == PSP_UTILITY_SAVEDATA_AUTOSAVE ? background(&size) : 0;
+    dialog(mode, back, size); if (back) gx_release(back); else if (mode == PSP_UTILITY_SAVEDATA_AUTOSAVE) say("savegame: no background picture\n"); return 0;
+}
 /* on a thread of its own: the game's threads have their stacks in the game's memory, which the PSP's kernel does not like */
 static int run(int mode) {
     u32 t = sceKernelGetSystemTimeLow(); SceUID th = sceKernelCreateThread("savedata", utility, 0x18, 0x4000, PSP_THREAD_ATTR_USER, 0); if (th < 0) return th;
     sceKernelStartThread(th, sizeof mode, &mode); sceKernelWaitThreadEnd(th, 0); sceKernelDeleteThread(th);
     say("savegame: %s, result %08x, %u bytes, %u ms\n", mode == PSP_UTILITY_SAVEDATA_AUTOSAVE ? "saved" : "loaded", (unsigned)sp.base.result, (unsigned)card->h.size, (unsigned)(sceKernelGetSystemTimeLow() - t) / 1000); return sp.base.result;
 }
+static int store(void) { card->h.sum = check(); return run(PSP_UTILITY_SAVEDATA_AUTOSAVE) ? -5 : 0; }
 static int ready(void) {
     if (asked) return card != 0; asked = 1; card = gx_memory(CARD_MAX); if (!card) { say("savegame: no memory\n"); return 0; }
     memset(card, 0, sizeof(Head)); int r = run(PSP_UTILITY_SAVEDATA_AUTOLOAD);
     if (r || card->h.magic != 0x47533457 || card->h.size > CARD_MAX - sizeof(Head) || card->h.sum != check()) { if (!r) say("savegame: damaged, not used\n"); memset(card, 0, sizeof(Head)); card->h.magic = 0x47533457; }
+#ifdef SAVETEST                                                 /* saves what was just loaded */
+    store();
+#endif
     return 1;
 }
-static int store(void) { card->h.sum = check(); return run(PSP_UTILITY_SAVEDATA_AUTOSAVE) ? -5 : 0; }
 static int done(int c, int r) { cmd = c; result = r; return 0; }
 
 int mc_slots(int port) { return 1; }

@@ -17,8 +17,8 @@ same author: GT2, NFS3 (PS1 recompilation), NFS Porsche. Repo: github.com/gutste
 
 ## Goals of the user
 Constant 30 fps on the real PSP and good controls first, with the Media Engine used for offloading. The port need not be 1:1: graphics may be reduced
-where that measurably gains time (say what visibly goes away). Never cut land, objects or worms, and nothing may pop in or out under load: the player needs them to judge a shot. Then: sound, saves as
-real PSP savegames (savedata utility), the PSP on-screen keyboard for text fields, short loading times, all data repacked
+where that measurably gains time (say what visibly goes away). Never cut land, objects or worms, and nothing may pop in or out under load: the player needs them to judge a shot. Then (text fields keep the game's own on-screen keyboard, the user's decision): sound, saves as
+real PSP savegames (savedata utility), short loading times, all data repacked
 for the PSP by a converter on the PC, 16:9.
 
 ## Commands (Git Bash on Windows, from the project root)

@@ -124,12 +124,9 @@ h_zero
 sal_call
 n_places
 n_parabola
-osk_between
 n_ray
 n_resource
 player
-osk_wanted
 snd_start
 loader
-osk_buttons
 n_craters

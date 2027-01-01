@@ -993,7 +993,7 @@ void gx_end(Frame *f, Ctx *c) {
         if (hist[frame_no & 63].busy > 500000) load = 40000, gx_over = 2;       /* the picture a map was loaded in: the next ones are dear, everything is new */
         if (fix >= 0) gx_over = fix; n_over += !!gx_over; }
     { u32 w = sceKernelGetSystemTimeLow(); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); st_wait += sceKernelGetSystemTimeLow() - w; } if (frame_no) { hist[(frame_no - 1) & 63].ge = ge_us; if (ahead < 0) show_start(); if (!ahead) { fps_draw((frame_no - 1) % NFB * FB_SIZE); present((void *)(0x04000000 + (frame_no - 1) % NFB * FB_SIZE)); } }
-    { extern int osk_between(u32), osk_wanted(void), movie_wanted(void); int stop = osk_wanted() || movie_wanted(); if (movie_wanted()) movie_run(); if (stop) show_hold(1); if (osk_between(frame_no)) { swap_vc = -1; fps_last = fps_t0 = t_frame = sceKernelGetSystemTimeLow(); fps_n = 0; } if (stop) show_hold(0); }
+    { extern int movie_wanted(void); if (movie_wanted()) movie_run(); }
 #ifdef DRAWLOG
     draw_log_end();
 #endif

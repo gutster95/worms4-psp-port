@@ -1,5 +1,5 @@
 TARGET = w4boot
-OBJS = main.o kernel.o hooks.o hw.o gfx.o pad.o fast.o me.o sal.o snd.o save.o osk.o movie.o ../core/emu.o ../core/tramp.o
+OBJS = main.o kernel.o hooks.o hw.o gfx.o pad.o fast.o me.o sal.o snd.o save.o movie.o ../core/emu.o ../core/tramp.o
 CFLAGS = -O2 -G0 -Wall -ffunction-sections
 ifdef TRACEC
 CFLAGS += -DTRACEC -fsanitize-coverage=trace-pc

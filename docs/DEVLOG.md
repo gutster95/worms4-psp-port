@@ -404,3 +404,7 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * The mark of the second start is a file now: the second argument never showed up in the PSP's log, and without a mark a PSP with too little memory would restart for ever. Not yet seen in a log of the PSP.
 * `real_mhz` measures the clock with a loop of known length, because ARK reports only what it was asked for. Its first version (3 instructions a round) said 263 at 444: the branch costs more than one cycle there. Now
   512 instructions in a row; PPSSPP says 332 at 333. The value on the PSP is still open.
+* Checked by the user on the PSP: videos with sound, savegame in the PSP's menu, controls.
+* The PSP's keyboard for text fields is out again (`osk.c`): the user prefers the game's own. Tested in PPSSPP: a worm renamed with it. Its "L1" (capslock) is L + right in our layout.
+* The savegame has a background picture now, the one of the program (`background` in save.c). PPSSPP: written with the save, identical to the converter's picture, the save loads again. `-DSAVETEST` saves right after
+  loading. An older savegame gets the picture with the next save.

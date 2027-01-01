@@ -25,7 +25,7 @@ with `LIVEMASK=1`).
 ## Memory (PSP-3000, large memory mode)
 | Address | Content |
 |---|---|
-| 0x08400000 | the 4 MB that all PSP programs may lock (`sceKernelVolatileMemLock`). The PSP's own dialogs (savegames, keyboard) need them, so they are only taken for a short time: walk map while loading, profiler, draw log |
+| 0x08400000 | the 4 MB that all PSP programs may lock (`sceKernelVolatileMemLock`). The PSP's own dialogs (savegames) need them, so they are only taken for a short time: walk map while loading, profiler, draw log |
 | 0x08804000 | our program (w4boot) |
 | 0x08900000 | game image, bss and game heap up to 0x0a7ff000 |
 | 0x0a800000 | stubs, helper address in word 0; code of the hooks from +0x1f0000 |
@@ -65,7 +65,7 @@ long picture (an explosion, a crater) uses up the stock and is not seen. Price: 
 * Picture k lies in buffer k % 5. After sending it to the GE the game waits until the screen has reached picture k - 3. Each thread waits for its own picture: while loading two threads draw.
 * The time a picture stands for (`show_time`, given to the game in `o_time_step`) is what the screen shows, two vblanks, plus the vblanks the screen had to wait, at most 50 ms in one go: the speed of the game does not depend on the pictures a second down to 20.
   Not the time the CPU took: with a stock that is shorter or longer than what is seen. Runs with `seed.txt` always pass 40 ms.
-* Before the PSP's keyboard comes up the stock is shown and the thread stands still (`show_hold`).
+* Before a video starts the stock is shown and the thread stands still (`show_hold`).
 * Log: "shown 30, after 2 vblanks 30, 3: 0 ..." once a second. This line says whether the picture is smooth; "work" says how much there was to do.
 
 ### Too much work
@@ -97,8 +97,9 @@ Builds with `EXTRA`: `-DGUARDLOG` counts in PPSSPP the visible triangles the GE 
 `pad.c`. The PSP has no right stick, L2, R2, L3, R3; L is a shift for them (table in README.md). A direction keeps the meaning it had when it was pressed.
 Lines in `keys.txt` that start with `p` are PSP buttons and go through the layout, the others are PS2 buttons.
 
-### Savegames, keyboard
-`save.c` stands in for Sony's memory card library: one card in memory with one file, kept as a PSP savegame through the utility. `osk.c` patches two calls of the game's keyboard and brings up the PSP's.
+### Savegames
+`save.c` stands in for Sony's memory card library: one card in memory with one file, kept as a PSP savegame through the utility. Its background picture is the PIC1.PNG
+of the program's own EBOOT.PBP, read at every save into graphics memory and given back afterwards. Text fields use the game's own on-screen keyboard.
 
 ## Tests
 `brake.txt` with 120 makes every picture of a match take 120 % longer in PPSSPP, about what the real PSP needs. Good for pacing and load control, not for finding out what is dear on the PSP.

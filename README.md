@@ -7,7 +7,7 @@ access are replaced by native PSP code.
 **This repository contains no game code and no game data.** You need your own disc of the PAL version; the converter makes the PSP folder from it.
 
 ## State (2026-12-31)
-Playable on a real PSP-3000 with ARK-5 at 444 MHz: menus and matches with sound and videos, saving as a PSP savegame, the PSP's on-screen keyboard.
+Playable on a real PSP-3000 with ARK-5 at 444 MHz: menus and matches with sound and videos, saving as a PSP savegame.
 Measured on the two heaviest maps found: 30 pictures a second nearly all the time, 27 to 29 for about three seconds of the largest explosion; a map loads in 6 to 7 s.
 Not done: 16:9, the second texture layer. A PSP-1000 has too little memory; at 333 MHz (other firmware) it is slower.
 
