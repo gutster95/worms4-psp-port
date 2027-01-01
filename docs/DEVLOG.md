@@ -386,6 +386,11 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * Half of the time is waiting for memory. Order of the code searched again, now with our 135 C functions in the search: 21,200 -> 12,300 misses of the instruction cache per picture in the model.
   PSP, quiet end of the run: StormTheCastle 33 to 34 -> 31 to 32 ms, ReSubmission 34 to 35 -> 32 to 34 ms. The worst second of the explosions stays at 44 to 47 ms (21 to 23 pictures a second):
   nothing stands out there any more, it is everything together (shapes of the crater, figures, particles, light).
-* Flashes, the real reason: about every 5 to 10 seconds one single picture had land, sky and water in wrong colours. `-DFLASHLOG` compares every picture with the one before and the one after it (60 x 34
+* Flashes, first reason: about every 5 to 10 seconds one single picture had land, sky and water in wrong colours. `-DFLASHLOG` compares every picture with the one before and the one after it (60 x 34
   points, on the PSP) and logs what happened to textures and strips around it: every `geo_pack` was such a picture. The blocks of the land are picked before the picture begins, `geo_pack` moves the strips at its
   beginning, and the table of the land noticed it only with the next picture. Now it follows at once (`land_moved`). Demo of 150 s: 10 flashes -> 0 with 14 times `geo_pack`. Starting the table again is gone as well.
+* Flashes, second reason, and the worse one: on ReSubmission whole groups of the land (roof, crane, ground) were missing in single pictures, 14 of them in a run. Same draws, same vertices, but the wrong scale: a run of
+  blocks took its scale from the place of its first shape in the table `geos`, and with 900 shapes in 1024 places that place often belonged to another shape by then. Now it is a copy (`run_scale`). The test whether a
+  block needs cutting also used the longest side of the first block of the run; now its own (`run_edge`). Table: 2048 places, 8 to look at; `geo_pack` is hardly needed any more, a third fewer shapes go the long way.
+  Found by leaving out one part after the other in PPSSPP, which shows the same pictures. Now 0 wrong pictures on StormTheCastle, RiverBoatHarbour, TurkishDelights, Saboteurs (PPSSPP), the demo and ReSubmission (PSP);
+  what is still reported there is the camera flying through a beam or a tractor. Speed unchanged.
