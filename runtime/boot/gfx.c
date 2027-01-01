@@ -335,7 +335,12 @@ static void quads(int type, int size, int n, u8 *v, const float *lo, const float
     if (ix == same && fill) { quads_made = 1; sceKernelDcacheWritebackRange(same, sizeof same); }
     if (!cut_draw(GU_TRIANGLES, type | GU_INDEX_16BIT, n / 4 * 6, ix, v, lo, hi, edge, tab, sx, sy, sz)) draw(GU_TRIANGLES, type | GU_INDEX_16BIT, n / 4 * 6, ix, v, lo, hi);
 }
-static void box_of(const float *v, int step, int n, float *lo, float *hi) { for (int a = 0; a < 3; a++) lo[a] = hi[a] = v[a]; for (v += step, n--; n > 0; n--, v += step) for (int a = 0; a < 3; a++) { if (v[a] < lo[a]) lo[a] = v[a]; else if (v[a] > hi[a]) hi[a] = v[a]; } }
+static void box_of(const float *v, int step, int n, float *lo, float *hi) {      /* by the vector unit: all corners of particles and sprites, in every picture */
+    float l[4] __attribute__((aligned(16))), h[4] __attribute__((aligned(16))); const float *e = v + step * n; step *= 4;
+    asm volatile(".set push\n.set noreorder\n lv.s S100, 0(%0)\n lv.s S101, 4(%0)\n lv.s S102, 8(%0)\n vmov.t C110, C100\n vmov.t C120, C100\n"
+        "1: lv.s S100, 0(%0)\n lv.s S101, 4(%0)\n lv.s S102, 8(%0)\n addu %0, %0, %2\n vmin.t C110, C110, C100\n bne %0, %1, 1b\n vmax.t C120, C120, C100\n"
+        "sv.q C110, 0(%3)\n sv.q C120, 0(%4)\n.set pop\n" : "+r"(v) : "r"(e), "r"(step), "r"(l), "r"(h) : "memory"); for (int a = 0; a < 3; a++) lo[a] = l[a], hi[a] = h[a];
+}
 /* Vertices in the GE's format are converted once and kept. More than 99 % of what the game does not mark as fixed never changes
    either: such sets are compared at a few places every picture and completely every 16th picture (craters); a set that keeps
    changing is converted every time. */
@@ -741,6 +746,7 @@ static __attribute__((noinline)) void kept_edge(Kept *k, const Src *q, u32 n, u3
 }
 static __attribute__((noinline)) int src_box(const Src *q, u32 n, float sx, float sy, float sz, float *o) {      /* box of a set that is new in every picture, from the game's data: otherwise cut_strip asks every corner */
     if (q->sh ? q->cn < 3 : q->ct != 4 || q->cn < 3) return 0; const float s[3] = {q->sh ? sx / 32768 : 1, q->sh ? sy / 32768 : 1, q->sh ? sz / 32768 : 1}; const u8 *a = q->pc; for (int x = 0; x < 3; x++) o[x] = 1e30f, o[3 + x] = -1e30f;
+    if (!q->sh && !(q->cs & 3)) { box_of((const float *)a, q->cs / 4, n, o, o + 3); return 1; }
     for (u32 i = 0; i < n; i++, a += q->cs) for (int x = 0; x < 3; x++) { float z = (q->sh ? ((const s16 *)a)[x] : ((const float *)a)[x]) * s[x]; if (z < o[x]) o[x] = z; if (z > o[3 + x]) o[3 + x] = z; } return 1;
 }
 u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primitive, first, count, saved list) */
@@ -804,7 +810,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
         if (x1 > 0.7f && x1 < 1.02f && fabsf(x0 + x1) < 0.01f) { memcpy(wide, model, 64); for (int i = 0; i < 16; i += 4) wide[i] *= 1.04f / x1; at = wide; same_matrix = 0; } }
     if (!head(lit, at, sx, sy, sz, G32(0x6f6d00))) return 0;
     if (at == wide) same_matrix = 0;
-    float box[6]; if (!lo && n > 16 && n < 1000 && proj[11] == -1 && cut_state > 0) { if (src_box(&q, n, sx, sy, sz, box)) lo = box, hi = box + 3; }
+    float box[6]; if (!lo && !index && n > 16 && n < 1000 && proj[11] == -1 && cut_state > 0) { if (src_box(&q, n, sx, sy, sz, box)) lo = box, hi = box + 3; }      /* not for figures: they are not cut, and their points here are those of the pose at rest */
     if (prim == 4) quads(type, q.size, n, v, lo, hi, edge, tab, sx, sy, sz); else if (!index && cut_draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type, n, 0, v, lo, hi, edge, tab, sx, sy, sz)) ; else draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type | (index ? GU_INDEX_16BIT : 0), n, index, v, lo, hi);
     return 0;
 }
