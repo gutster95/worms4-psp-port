@@ -37,6 +37,25 @@ static void skin_check(const me_u32 *p, MeResult *r) {         /* mecheck.txt: t
         r->skinned++; r->skin_bad += bad; }
 }
 #define BASE_AND(cmd, a) { me_u32 x = (me_u32)(a); *o++ = 0x10000000 | (x >> 8 & 0x0f0000); *o++ = (me_u32)(cmd) << 24 | (x & 0xffffff); }
+#ifdef GUARDLOG
+/* Triangles that are in the picture, but that the GE leaves out, because a corner is more than 2048 pixels beside the middle (after cutting at the near side of the view) */
+void say(const char *f, ...); extern unsigned vl_pic; static unsigned gl_tri, gl_area, gl_n; static struct { me_u32 v, n, tri, area; } gl[24];
+static __attribute__((noinline)) void guard_note(const Strip *b, const float *m, const float *sc, const float *p) {
+    me_u32 t = b->type, ts = 4, cs = (t >> 2 & 7) == 7 ? 4 : 2, ns = (t >> 5 & 3) ? 4 : 0, sh = (t >> 7 & 3) == 2, size, at = ts + cs + ns, n = b->n & 0xffff, strip = (b->n >> 16) == 4; if (!sh) at = (at + 3) & ~3u; size = sh ? (at + 6 + (cs == 4 ? 3 : 1)) & ~(cs == 4 ? 3u : 1u) : at + 12;
+    me_u32 tri = 0; float area = 0;
+    for (me_u32 i = 0; i + 2 < n; i += strip ? 1 : 3) {
+        float c[4][4]; for (int k = 0; k < 3; k++) { me_u32 j = i + k; if (b->index) j = ((const unsigned short *)b->index)[j]; const uint8_t *q = (const uint8_t *)b->v + j * size + at; float x, y, z;
+            if (sh) { const short *h = (const short *)q; x = h[0] / 32768.0f * sc[0]; y = h[1] / 32768.0f * sc[1]; z = h[2] / 32768.0f * sc[2]; } else { const float *h = (const float *)q; x = h[0] * sc[0]; y = h[1] * sc[1]; z = h[2] * sc[2]; }
+            float X = m[0] * x + m[3] * y + m[6] * z + m[9], Y = m[1] * x + m[4] * y + m[7] * z + m[10], Z = m[2] * x + m[5] * y + m[8] * z + m[11]; for (int a = 0; a < 4; a++) c[k][a] = X * p[a] + Y * p[4 + a] + Z * p[8 + a] + p[12 + a]; }
+        float o[9][4]; int no = 0, in = 0; for (int k = 0; k < 3; k++) { float *a = c[k], *e = c[(k + 1) % 3], da = a[3] + a[2], de = e[3] + e[2]; if (da > 0) { for (int z = 0; z < 4; z++) o[no][z] = a[z]; no++; } if ((da > 0) != (de > 0)) { float u = da / (da - de); for (int z = 0; z < 4; z++) o[no][z] = a[z] + (e[z] - a[z]) * u; no++; } }
+        if (no < 3) continue; for (int k = 0; k < no; k++) { float w = o[k][3]; in |= __builtin_fabsf(o[k][0]) * 240 > 2047 * w || __builtin_fabsf(o[k][1]) * 136 > 2047 * w; } if (!in) continue;
+        for (int a = 0; a < 4; a++) { float g[9][4]; int ng = 0; for (int k = 0; k < no; k++) { float *x = o[k], *y = o[(k + 1) % no], s = a & 1 ? -1 : 1, dx = x[3] + s * x[a / 2], dy = y[3] + s * y[a / 2]; if (dx > 0) { for (int z = 0; z < 4; z++) g[ng][z] = x[z]; ng++; } if ((dx > 0) != (dy > 0)) { float u = dx / (dx - dy); for (int z = 0; z < 4; z++) g[ng][z] = x[z] + (y[z] - x[z]) * u; ng++; } } no = ng; for (int k = 0; k < ng; k++) for (int z = 0; z < 4; z++) o[k][z] = g[k][z]; if (no < 3) break; }
+        if (no < 3) continue; float s = 0; for (int k = 0; k < no; k++) { float *x = o[k], *y = o[(k + 1) % no]; s += x[0] / x[3] * y[1] / y[3] - y[0] / y[3] * x[1] / x[3]; } s = __builtin_fabsf(s) * 0.5f * 240 * 136; if (s < 4) continue; tri++; area += s;
+    }
+    if (tri) { gl_tri += tri; gl_area += area; if (gl_n < 24) { gl[gl_n].v = (me_u32)b->v; gl[gl_n].n = n; gl[gl_n].tri = tri; gl[gl_n++].area = area; } }
+}
+static void guard_say(const float *p) { static unsigned pics, bad; pics++; if (gl_tri) { bad++; say("GUARD %u: %u triangles, %u pixels (%u of %u pictures); proj %f %f %f %f %f:", vl_pic, gl_tri, gl_area, bad, pics, p[0], p[5], p[10], p[11], p[14]); for (unsigned i = 0; i < gl_n; i++) say(" %x/%u:%u,%u", (unsigned)gl[i].v, (unsigned)gl[i].n, (unsigned)gl[i].tri, (unsigned)gl[i].area); say("\n"); } gl_tri = gl_area = gl_n = 0; }
+#endif
 #ifdef VERTLOG
 /* what the vertices of a picture are: sets with their size on the screen */
 void say(const char *f, ...); extern unsigned vl_pic; static struct { me_u32 v, n, type, px, dist, times; } vl[1500]; static int vl_n;
@@ -46,9 +65,12 @@ static void vert_note(const Strip *b, const float *m, const float *p) {
     if (vl_n < 1500) { vl[vl_n].v = (me_u32)b->v; vl[vl_n].n = b->n; vl[vl_n].type = b->type; vl[vl_n].px = px > 9999 ? 9999 : (me_u32)px; vl[vl_n].dist = w > 0 ? (me_u32)w : 0; vl_n++; }
 }
 static void vert_say(void) { if (vl_pic % 100 == 50) for (int i = 0; i < vl_n; i++) say("VL %u %x %u %u %x %u %u\n", vl_pic, (unsigned)vl[i].v, (unsigned)(vl[i].n >> 16), (unsigned)(vl[i].n & 0xffff), (unsigned)vl[i].type, (unsigned)vl[i].px, (unsigned)vl[i].dist); vl_n = 0; }
-#define VN(b, m) vert_note(b, m, proj)
+#define VN(b, m, sc) vert_note(b, m, proj)
+#elif defined GUARDLOG
+#define VN(b, m, sc) guard_note(b, m, sc, proj)
+#define vert_say() do { if (!shift) guard_say(proj); } while (0)
 #else
-#define VN(b, m)
+#define VN(b, m, sc)
 #define vert_say()
 #endif
 /* Never read behind a record: the next line may not have been sent yet, and once in the cache its old content would stay.
@@ -72,7 +94,7 @@ void me_work(const me_u32 *p, volatile MeShared *s, me_u32 shift, int engine, Me
             for (int n = p[2]; n > 0; n--, e += 3) {
                 const Strip *b = (const Strip *)e[1];
                 for (int c = e[2]; c > 0; c--, b++) {
-                    if (outside(q, b->c, b->e)) { hidden++; continue; } verts += b->n & 0xffff; VN(b, h);
+                    if (outside(q, b->c, b->e)) { hidden++; continue; } verts += b->n & 0xffff; VN(b, h, sc);
                     if (e[0] != l_state) { l_state = e[0]; BASE_AND(0x0a, l_state) }
                     if (first) {
                         first = 0; if (p[1] != l_light) { l_light = p[1]; BASE_AND(0x0a, l_light) }
@@ -86,7 +108,7 @@ void me_work(const me_u32 *p, volatile MeShared *s, me_u32 shift, int engine, Me
             const Strip *b = 0; int count = 1; me_u32 v = p[1], type = p[2], pn = 0, index = 0; if (kind == R_STRIPS) { b = (const Strip *)p[1]; count = p[2]; } else { pn = p[3]; index = p[4]; }
             if (!planes_ok && kind != R_DRAW) { planes_of(planes, (const float *)head + 8, proj); planes_ok = 1; }
             for (; count > 0; count--, b++) {
-                if (kind == R_STRIPS) { v = (me_u32)b->v; type = b->type; pn = b->n; index = b->index; if (outside(planes, b->c, b->e)) { hidden++; continue; } verts += b->n & 0xffff; VN(b, (const float *)head + 8); }
+                if (kind == R_STRIPS) { v = (me_u32)b->v; type = b->type; pn = b->n; index = b->index; if (outside(planes, b->c, b->e)) { hidden++; continue; } verts += b->n & 0xffff; VN(b, (const float *)head + 8, (const float *)head + 5); }
                 else if (kind == R_BOXDRAW && outside(planes, f + 5, f + 9)) { hidden++; continue; }
                 if (head_new) {
                     head_new = 0; const float *h = (const float *)head;

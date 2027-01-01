@@ -11,6 +11,21 @@ Playable on a real PSP-3000 with ARK-5 at 444 MHz: menus and matches with sound 
 Measured on the two heaviest maps found: 30 pictures a second nearly all the time, 27 to 29 for about three seconds of the largest explosion; a map loads in 6 to 7 s.
 Not done: 16:9, the second texture layer. A PSP-1000 has too little memory; at 333 MHz (other firmware) it is slower.
 
+## Buttons
+| PSP | in a match |
+|---|---|
+| stick | move the worm |
+| D-pad | aim |
+| X / square | fire / jump |
+| triangle / circle | change worm / weapons |
+| R (hold) | first person |
+| **L + stick** | **turn the camera** |
+| L + down | camera behind the worm again |
+| L + up | distance of the camera |
+| L + R (hold R) | view from above; the stick moves over the land, L + stick turns, triangle and square zoom |
+| L + left / L + right | fuse / bounce |
+| START | pause |
+
 ## Making the PSP folder
 1. Needed: Python 3 (with Pillow for the menu pictures) and the [pspdev](https://github.com/pspdev/pspdev) toolchain in `/opt/pspdev`,
    on Windows inside WSL (name of the distribution in `W4_WSL`, default `GT2PSPDev`).

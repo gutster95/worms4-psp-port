@@ -79,6 +79,17 @@ records of the current one point into it.
 for each list, the draws come from the table as `R_RUN` records; the Media Engine tests each strip against the view as always. An 8th of the blocks is compared with the game in every picture, all of them when a
 crater has made new shapes (`n_surface` sets `land_fresh`). New or changed blocks go the long way (`n_shape`), so does each one every 32nd picture. `geo_pack` makes the table start again. `noland.txt`: off.
 
+### Triangles close to the camera
+The GE only cuts at the near plane. A triangle that after that still has a corner more than 2048 pixels beside the middle is left out as a whole: a wall or a beam right in front of the camera
+vanished for some pictures (the PS2 game cut such triangles itself). `cut_draw` and `cut_strip` in `gfx.c` find them and cut them at the near plane and a little outside the view.
+Tests from cheap to dear: the sphere of the shape against its longest side (`cut_near`), its box (`cut_box`), groups of corners (`chunks_of`, for sets above 64 corners), corners (VFPU).
+The longest side of a kept set is worked out once it stayed the same for some pictures (`kept_edge`). Sky and the open water are not looked at. `nocut.txt`: off.
+Builds with `EXTRA`: `-DGUARDLOG` counts in PPSSPP the visible triangles the GE would leave out, `-DCUTLOG` shows what the cutting costs, `-DBURST` writes series of 60 pictures in a row (`burst<n>.raw`).
+
+### Buttons
+`pad.c`. The PSP has no right stick, L2, R2, L3, R3; L is a shift for them (table in README.md). A direction keeps the meaning it had when it was pressed.
+Lines in `keys.txt` that start with `p` are PSP buttons and go through the layout, the others are PS2 buttons.
+
 ### Savegames, keyboard
 `save.c` stands in for Sony's memory card library: one card in memory with one file, kept as a PSP savegame through the utility. `osk.c` patches two calls of the game's keyboard and brings up the PSP's.
 

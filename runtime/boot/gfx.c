@@ -219,17 +219,118 @@ static void *pool(u32 n) {
     n = (n + 15) & ~15u; if (vpool && !for_me && vpool_n + n <= VPOOL) { void *p = (void *)(vpool + (frame_no & 1) * VPOOL + vpool_n); vpool_n += n; return p; }
     if (pool_n + n > POOL_BYTES) { if (n_drop < 25) say("dropped %u bytes, pool %u, fixed %d prim %d\n", (unsigned)n, (unsigned)pool_n, fixed_set, cur_prim); n_drop++; return 0; } void *p = pools[frame_no & 1] + pool_n; pool_n += n; return p; }
 static void pool_back(void *o, u32 given, u32 used) { u32 d = ((given + 15) & ~15u) - ((used + 15) & ~15u); if ((u32)o < 0x08000000) vpool_n -= d; else pool_n -= d; }      /* the end of the piece handed out last */
+/* Cutting what the GE would leave out. It cuts triangles only at the near side of the view; a triangle with a corner more than 2048 pixels beside the middle after that is not
+   drawn at all. Close to the camera that happened to everything with triangles larger than about 25 units (a worm is 20): land, houses, trees came and went for a few pictures while
+   the camera passed them. Here such triangles are cut at the near side and just outside the picture; the rest of the strip stays as it is, in pieces. nocut.txt: off. */
+#define NCUT 224
+static const float *cut_m = model;                        /* matrix of what is being looked at */
+static float cut_least, cut_scale, cut_reach; static Strip *cuts; static int cut_state; static u32 cut_n, cut_pic, n_cut_tri, n_cut_pics, n_cut_full;
+static int cut_on(void) {                                      /* is there a view with perspective, and room for the pieces? */
+    if (cut_state < 0) return 0; if (!cut_state) { SceUID o = sceIoOpen("nocut.txt", PSP_O_RDONLY, 0); cut_state = 1; if (o >= 0) { sceIoClose(o); cut_state = -1; return 0; } if (!(cuts = gx_alloc(2 * NCUT * sizeof *cuts))) { cut_state = -1; say("no memory for cutting\n"); return 0; } sceKernelDcacheWritebackInvalidateRange(cuts, 2 * NCUT * sizeof *cuts); }
+    if (cut_pic != frame_no + 1) cut_pic = frame_no + 1, cut_n = 0; if (proj[11] != -1) return 0;
+    cut_least = 7.4f * proj[14] / (proj[10] - 1) / proj[0]; cut_reach = (proj[0] + 8.45f) * 0.135f; { static float a, b, c; if (a != cut_m[0] || b != cut_m[1] || c != cut_m[2]) { a = cut_m[0]; b = cut_m[1]; c = cut_m[2]; cut_scale = sqrtf(a * a + b * b + c * c); } } return 1;
+}
+/* The first question, for whole shapes: is the sphere so near that a triangle of this size can have one end in view and the other where the GE gives up? */
+static inline int cut_near(const float *c, float edge) { const float *m = cut_m; return !(c[3] > 0) || -(m[2] * c[0] + m[6] * c[1] + m[10] * c[2] + m[14]) < (c[3] + edge * cut_reach) * cut_scale + 8; }
+/* A box in view that reaches so near that the GE could leave triangles of it out? */
+/* smaller triangles fit between the picture and the line where the GE gives up, even at the near side of the view */
+static int cut_box(const float *c, const float *e) {
+    if (e[3] * cut_scale < cut_least) return 0;
+    if (e[0] < 1e8f && (e[1] * cut_scale > 1000 || (e[0] * cut_scale > 700 && e[2] * cut_scale > 700))) return 0;       /* sky and water: thousands of corners, and none of their triangles that are left out reaches into the picture (GUARDLOG) */
+    const float *m = cut_m; float w = -(m[2] * c[0] + m[6] * c[1] + m[10] * c[2] + m[14]), r = fabsf(m[2]) * e[0] + fabsf(m[6]) * e[1] + fabsf(m[10]) * e[2], lo = (w - r) * 8.5f, hi = w + r; if (hi <= 0) return 0;
+    float x = fabsf(m[0] * c[0] + m[4] * c[1] + m[8] * c[2] + m[12]) * proj[0], rx = (fabsf(m[0]) * e[0] + fabsf(m[4]) * e[1] + fabsf(m[8]) * e[2]) * proj[0]; if (x - rx > hi) return 0;
+    float y = fabsf(m[1] * c[0] + m[5] * c[1] + m[9] * c[2] + m[13]) * proj[5], ry = (fabsf(m[1]) * e[0] + fabsf(m[5]) * e[1] + fabsf(m[9]) * e[2]) * proj[5]; if (y - ry > hi) return 0;
+    return x + rx > lo || y + ry > lo;
+}
+typedef struct { u8 lo[3], hi[3], edge, pad; } Chunk;        /* chunks_of */
+typedef struct { float p[4], k[4]; } __attribute__((aligned(16))) Corner;                   /* place in the view, parts of the three corners of the triangle */
+static int cut_plane(Corner *o, const Corner *a, int n, int axis, float g) {     /* axis 0, 1: |x|, |y| <= g * w by the sign of g; 2: the near side */
+    int k = 0; for (int i = 0; i < n; i++) {
+        const Corner *u = a + i, *v = a + (i + 1 == n ? 0 : i + 1); float d = axis == 2 ? u->p[3] + u->p[2] : g > 0 ? g * u->p[3] - u->p[axis] : u->p[axis] - g * u->p[3], f = axis == 2 ? v->p[3] + v->p[2] : g > 0 ? g * v->p[3] - v->p[axis] : v->p[axis] - g * v->p[3];
+        if (d >= 0) o[k++] = *u; if ((d >= 0) != (f >= 0)) { float t = d / (d - f); for (int z = 0; z < 7; z++) ((float *)(o + k))[z] = ((const float *)u)[z] + (((const float *)v)[z] - ((const float *)u)[z]) * t; k++; }
+    } return k;
+}
+/* The pieces of a strip or a list of triangles; scale of its places. -1: nothing to do, else their number, *out the first of them */
+#ifdef CUTLOG
+static u32 cut_dbg[4];
+static int cut_strip_(const Strip *b, const float *sc, Strip **out);
+static __attribute__((noinline)) int cut_strip(const Strip *b, const float *sc, Strip **out) {
+    static u32 pic, n, v, us, had; static struct { u32 v, n, t, us, k; float e[3]; } w[12]; static u32 nw; if (pic != frame_no) { pic = frame_no; if (frame_no % 64 == 0 && n) { say("CUTS in 64 pictures: %u sets (%u cut), %u corners, %u us;", (unsigned)n, (unsigned)had, (unsigned)v, (unsigned)us); for (u32 i = 0; i < nw; i++) say(" %x/%u %x %u us %d (%f %f %f)", (unsigned)w[i].v, (unsigned)w[i].n, (unsigned)w[i].t, (unsigned)w[i].us, (int)w[i].k, w[i].e[0], w[i].e[1], w[i].e[2]); say("\n"); n = v = us = had = 0; } nw = 0; }
+    cut_dbg[0] = 0; u32 t = sceKernelGetSystemTimeLow(); int k = cut_strip_(b, sc, out); if (cut_dbg[0] > 7 && frame_no % 64 == 1) say("SCAN %x/%u: %u pieces, edge %f scale %f\n", (unsigned)(u32)b->v, (unsigned)b->n & 0xffff, (unsigned)cut_dbg[0], b->e[3], cut_scale); t = sceKernelGetSystemTimeLow() - t; n++; had += k >= 0; v += b->n & 0xffff; us += t; if (nw < 12) { w[nw].v = (u32)b->v; w[nw].n = b->n & 0xffff; w[nw].t = b->type; w[nw].us = t; w[nw].k = k; memcpy(w[nw++].e, b->e, 12); } return k;
+}
+static __attribute__((noinline)) int cut_strip_(const Strip *b, const float *sc, Strip **out) {
+#else
+static __attribute__((noinline)) int cut_strip(const Strip *b, const float *sc, Strip **out) {
+#endif
+    struct V { u16 u, v; u32 c; float x, y, z; } *to = 0, *w = 0; struct N { u16 u, v; u32 c, n; float x, y, z; }; enum { MOST = 40 * 18 };
+    const u32 t = b->type, n = b->n & 0xffff, is_strip = b->n >> 16 == GU_TRIANGLE_STRIP, c8 = (t & GU_COLOR_8888) == GU_COLOR_8888, nrm = (t & GU_NORMAL_8BIT) != 0, sh = (t & GU_VERTEX_32BITF) != GU_VERTEX_32BITF, at = (c8 ? 8 : 6) + (nrm ? 4 : 0), al = c8 || nrm ? 3 : 1, size = sh ? (at + 6 + al) & ~al : at + 12, os = nrm ? 24 : 20;
+    const u16 *ix = (const u16 *)b->index; const u8 *v = b->v; float q[4][4] __attribute__((aligned(16))); const float *m = cut_m; const float k0 = sh ? 1 / 32768.0f : 1;
+    for (int i = 0; i < 4; i++) { float x = m[i * 4], y = m[i * 4 + 1], z = m[i * 4 + 2], k = i < 3 ? sc[i] * k0 : 1, a = i == 3; for (int j = 0; j < 4; j++) q[i][j] = (x * proj[j] + y * proj[4 + j] + z * proj[8 + j] + a * proj[12 + j]) * k; }
+    { static const float far[4] __attribute__((aligned(16))) = {8.45f, 14.9f, 0, 0}; asm volatile("lv.q C000, 0(%0)\n lv.q C010, 16(%0)\n lv.q C020, 32(%0)\n lv.q C030, 48(%0)\n lv.q C200, 0(%1)\n" : : "r"(q), "r"(far) : "memory"); }
+    Strip *first = cuts + (frame_no & 1) * NCUT + cut_n, *o = first, *last = cuts + (frame_no & 1) * NCUT + NCUT - 1; Corner c[3]; u32 code[3], from = 0, made = 0, step = is_strip ? 1 : 3; int any = 0;
+#define PIECE(end) if ((end) > from && o < last) { *o = *b; o->c[3] = 1; if (is_strip) o->v = v + from * size, o->n = GU_TRIANGLE_STRIP << 16 | ((end) - from + 2); else { if (ix) o->index = (u32)(ix + from * 3); else o->v = v + from * 3 * size; o->n = GU_TRIANGLES << 16 | ((end) - from) * 3; } o++; }
+    const u32 nt = is_strip ? (n > 2 ? n - 2 : 0) : n / 3, per = is_strip ? 32 : 16, nv = ix ? n / 6 * 4 : n; const Chunk *tab = b->c[3] == 2 ? (const Chunk *)(v + ((size * nv + 15) & ~15u)) : 0; int roll = 0; float nat[3], n0[3], n1[3];
+    if (tab) {                                                 /* where the camera is in the steps of the table, and how far a triangle reaches: one with an end in view and the other out of reach is no longer than edge */
+        const float reach = b->e[3] * cut_scale * (proj[0] + 8.45f) * (0.18f / 255), x[3] = {-m[12], -m[13], -m[14]}; float u[3][3], d = 0;
+        for (int a = 0; a < 3; a++) { const float *y = m + (a + 1) % 3 * 4, *z = m + (a + 2) % 3 * 4; u[a][0] = y[1] * z[2] - y[2] * z[1]; u[a][1] = y[2] * z[0] - y[0] * z[2]; u[a][2] = y[0] * z[1] - y[1] * z[0]; } d = 1 / (m[0] * u[0][0] + m[1] * u[0][1] + m[2] * u[0][2]);
+        for (int a = 0; a < 3; a++) { float at = (u[a][0] * x[0] + u[a][1] * x[1] + u[a][2] * x[2]) * d, r = sqrtf(u[a][0] * u[a][0] + u[a][1] * u[a][1] + u[a][2] * u[a][2]) * fabsf(d), f = b->e[a] > 0 ? 127.5f / b->e[a] : 0;
+            nat[a] = f > 0 ? (at - b->c[a] + b->e[a]) * f * 2 : 255; n0[a] = f > 0 ? r * f * 16 + 2 : 1e9f; n1[a] = r * f * reach * 2; }      /* twice the steps: middle and width of a piece are lo + hi and hi - lo */
+    }
+    for (u32 i = 0; i < nt; i++) {
+        if (tab && !(i & (per - 1))) {
+            const Chunk *h = tab + i / per; int far = h->edge * b->e[3] * cut_scale < cut_least * 255; for (int k = 0; k < 3 && !far; k++) far = fabsf(h->lo[k] + h->hi[k] - nat[k]) > h->hi[k] - h->lo[k] + n0[k] + n1[k] * h->edge; if (far) { i += per - 1; roll = 0; continue; } float mid[4], half[4]; for (int k = 0; k < 3; k++) { mid[k] = b->c[k] + b->e[k] * ((h->lo[k] + h->hi[k]) * (1 / 255.0f) - 1); half[k] = b->e[k] * ((h->hi[k] - h->lo[k]) * (1 / 255.0f)) + 0.01f; } half[3] = b->e[3] * h->edge * (1 / 255.0f);
+            if (!cut_box(mid, half)) { i += per - 1; roll = 0; continue; }
+#ifdef CUTLOG
+            cut_dbg[0]++;
+#endif
+        }
+        for (int k = is_strip && roll ? 2 : 0; k < 3; k++) {
+            if (is_strip && roll) { c[0] = c[1]; c[1] = c[2]; code[0] = code[1]; code[1] = code[2]; } u32 j = i * step + k; if (ix) j = ix[j]; const u8 *a = v + j * size + at; float x, y, z; if (sh) x = ((const s16 *)a)[0], y = ((const s16 *)a)[1], z = ((const s16 *)a)[2]; else x = ((const float *)a)[0], y = ((const float *)a)[1], z = ((const float *)a)[2];
+            float t[4] __attribute__((aligned(16))) = {x, y, z, 1}; s32 out; asm volatile("lv.q C100, 0(%1)\n vtfm4.q C110, E000, C100\n sv.q C110, 0(%2)\n vabs.p C120, C110\n vscl.p C130, C200, S113\n vsub.p C120, C120, C130\n vadd.s S122, S112, S113\n vneg.s S122, S122\n vmax.s S120, S120, S121\n vmax.s S120, S120, S122\n mfv %0, S120\n" : "=r"(out) : "r"(t), "r"(c[k].p) : "memory");
+            code[k] = out >= 0;                                /* |x| - 8.45 w, |y| - 14.9 w, -(z + w): one of them is not negative */
+        } roll = 1;
+        if (!(code[0] | code[1] | code[2])) continue;
+        u32 side = 31; for (int k = 0; k < 3; k++) { const float *p = c[k].p; side &= (p[0] > p[3]) | (p[0] < -p[3]) << 1 | (p[1] > p[3]) << 2 | (p[1] < -p[3]) << 3 | (p[3] + p[2] < 0) << 4; } if (side) continue;        /* not in the picture: the GE may leave it out */
+        Corner a[10], z[10]; for (int k = 0; k < 3; k++) { a[k] = c[k]; a[k].k[0] = k == 0; a[k].k[1] = k == 1; a[k].k[2] = k == 2; } int cn = cut_plane(z, a, 3, 2, 0);
+        int far = 0; for (int k = 0; k < cn; k++) far |= fabsf(z[k].p[0]) >= z[k].p[3] * 8.45f || fabsf(z[k].p[1]) >= z[k].p[3] * 14.9f; if (!far) continue;      /* the GE can do this one by itself */
+        if (cn > 2) cn = cut_plane(a, z, cn, 0, 1.06f); if (cn > 2) cn = cut_plane(z, a, cn, 0, -1.06f); if (cn > 2) cn = cut_plane(a, z, cn, 1, 1.06f); if (cn > 2) cn = cut_plane(z, a, cn, 1, -1.06f); if (cn < 3) continue;
+        if (!any) { any = 1; if (o >= last) { n_cut_full++; return -1; } } PIECE(i) from = i + 1;
+        if (made + (cn - 2) * 3 > MOST) { if (to) pool_back(to, MOST * os, made * os); if (o < last) { *o = *b; o->v = (u8 *)to; o->index = 0; o->type = GU_TEXTURE_16BIT | GU_COLOR_8888 | (t & GU_NORMAL_8BIT) | GU_VERTEX_32BITF | GU_TRANSFORM_3D; o->n = GU_TRIANGLES << 16 | made; o++; } to = 0; made = 0; }
+        if (!to) { to = w = pool(MOST * os); made = 0; if (!to) continue; } n_cut_tri++;
+        const u8 *src[3]; for (int k = 0; k < 3; k++) { u32 j = i * step + k; src[k] = v + (ix ? ix[j] : j) * size; }
+        struct N g[10]; for (int k = 0; k < cn; k++) {
+            const float *f = z[k].k; float u = 0, h = 0, col[4] = {0}, no[3] = {0}, xyz[3] = {0};
+            for (int l = 0; l < 3; l++) { const u8 *a = src[l]; u += f[l] * ((const u16 *)a)[0]; h += f[l] * ((const u16 *)a)[1];
+                if (c8) for (int y = 0; y < 4; y++) col[y] += f[l] * a[4 + y]; else { u32 x = ((const u16 *)a)[2]; col[0] += f[l] * (x & 31) * (255 / 31.0f); col[1] += f[l] * (x >> 5 & 63) * (255 / 63.0f); col[2] += f[l] * (x >> 11) * (255 / 31.0f); col[3] += f[l] * 255; }
+                if (nrm) for (int y = 0; y < 3; y++) no[y] += f[l] * ((const signed char *)a)[at - 4 + y]; for (int y = 0; y < 3; y++) xyz[y] += f[l] * (sh ? ((const s16 *)(a + at))[y] * k0 : ((const float *)(a + at))[y]); }
+#define BYTE(x) ((u32)((x) < 0 ? 0 : (x) > 255 ? 255 : (int)((x) + 0.5f)))
+            g[k].u = (u32)(u < 0 ? 0 : u > 65535 ? 65535 : u); g[k].v = (u32)(h < 0 ? 0 : h > 65535 ? 65535 : h); g[k].c = BYTE(col[0]) | BYTE(col[1]) << 8 | BYTE(col[2]) << 16 | BYTE(col[3]) << 24; g[k].n = ((int)no[0] & 255) | ((int)no[1] & 255) << 8 | ((int)no[2] & 255) << 16; g[k].x = xyz[0]; g[k].y = xyz[1]; g[k].z = xyz[2]; }
+        for (int k = 1; k + 1 < cn; k++) for (int l = 0; l < 3; l++) { const struct N *e = g + (l ? k + l - 1 : 0); if (nrm) { *(struct N *)w = *e; w = (struct V *)((struct N *)w + 1); } else *w++ = (struct V){e->u, e->v, e->c, e->x, e->y, e->z}; made++; }
+    }
+    if (!any) return -1; PIECE(nt) if (to) { pool_back(to, MOST * os, made * os); if (made && o < last) { *o = *b; o->v = (u8 *)to; o->index = 0; o->type = GU_TEXTURE_16BIT | GU_COLOR_8888 | (t & GU_NORMAL_8BIT) | GU_VERTEX_32BITF | GU_TRANSFORM_3D; o->n = GU_TRIANGLES << 16 | made; o++; } }
+#ifdef GUARDLOG
+    if (frame_no % 50 == 7) say("CUT %u: %x n %u type %x strip %u pieces %d made %u box %f %f %f / %f %f %f first %f %f %f %f\n", (unsigned)frame_no, (unsigned)(u32)v, (unsigned)n, (unsigned)t, (unsigned)is_strip, (int)(o - first), (unsigned)made, b->c[0], b->c[1], b->c[2], b->e[0], b->e[1], b->e[2], c[0].p[0], c[0].p[1], c[0].p[2], c[0].p[3]);
+#endif
+    if (o >= last) n_cut_full++; static u32 pic; if (pic != frame_no) pic = frame_no, n_cut_pics++; cut_n += o - first; sceKernelDcacheWritebackRange(first, (o - first) * sizeof *first); *out = first; return o - first;
+}
+static void put_strips(const Strip *b, int n) { if (!n) return; u32 *p = record(R_STRIPS, W_STRIPS, O_DRAW * n); if (p) { p[1] = (u32)b; p[2] = n; } }
+/* One set of vertices written by the main CPU, with or without a box: 1 if it was drawn in pieces (after head()) */
+static int cut_draw(u32 prim, u32 type, u32 n, const void *index, const void *v, const float *lo, const float *hi, float edge, int tab, float sx, float sy, float sz) {
+    if (!cut_on()) return 0; Strip b = {{0, 0, 0, 1}, {1e9f, 1e9f, 1e9f, 1e9f}, v, prim << 16 | n, type, (u32)index}, *o; if (lo) { for (int i = 0; i < 3; i++) { b.c[i] = (lo[i] + hi[i]) * 0.5f; b.e[i] = hi[i] - b.c[i]; } b.e[3] = edge; if (tab) b.c[3] = 2; if (!cut_box(b.c, b.e)) return 0; }
+    const float sc[3] = {sx, sy, sz}; int k = cut_strip(&b, sc, &o); if (k < 0) return 0; put_strips(o, k); return 1;
+}
 static u16 same[2048 * 6]; static int quads_made;
-static void quads(int type, int size, int n, u8 *v, const float *lo, const float *hi) { /* four corners each, in strip order; the indices are always the same */
+static void quads(int type, int size, int n, u8 *v, const float *lo, const float *hi, float edge, int tab, float sx, float sy, float sz) { /* four corners each, in strip order; the indices are always the same */
     if (n > 65535) n = 65532; u16 *ix = same; int fill = n; if (n <= 8192) fill = quads_made ? 0 : 8192; else if (!(ix = pool(n / 4 * 12))) return;
     for (int i = 0, k = 0; i + 3 < fill; i += 4) { ix[k++] = i; ix[k++] = i + 1; ix[k++] = i + 2; ix[k++] = i + 2; ix[k++] = i + 1; ix[k++] = i + 3; }
     if (ix == same && fill) { quads_made = 1; sceKernelDcacheWritebackRange(same, sizeof same); }
-    draw(GU_TRIANGLES, type | GU_INDEX_16BIT, n / 4 * 6, ix, v, lo, hi);
+    if (!cut_draw(GU_TRIANGLES, type | GU_INDEX_16BIT, n / 4 * 6, ix, v, lo, hi, edge, tab, sx, sy, sz)) draw(GU_TRIANGLES, type | GU_INDEX_16BIT, n / 4 * 6, ix, v, lo, hi);
 }
+static void box_of(const float *v, int step, int n, float *lo, float *hi) { for (int a = 0; a < 3; a++) lo[a] = hi[a] = v[a]; for (v += step, n--; n > 0; n--, v += step) for (int a = 0; a < 3; a++) { if (v[a] < lo[a]) lo[a] = v[a]; else if (v[a] > hi[a]) hi[a] = v[a]; } }
 /* Vertices in the GE's format are converted once and kept. More than 99 % of what the game does not mark as fixed never changes
    either: such sets are compared at a few places every picture and completely every 16th picture (craters); a set that keeps
    changing is converted every time. */
-typedef struct { u32 pc, pt, pr, pn, fmt, first, n, sig, full; u8 *v; int changes; float lo[3], hi[3]; u32 used, born; } Kept;
+typedef struct { u32 pc, pt, pr, pn, fmt, first, n, sig, full; u8 *v; int changes; float lo[3], hi[3]; u32 used, born; float edge; u32 tab; } Kept;               /* edge: the longest side, -1 not yet known (kept_edge); tab: bytes for the table of chunks_of */
 #define NKEPT 4096
 static Kept *kept; static u8 *cache; static u32 n_nokeep, skin_n, cache_n, n_kept, n_hit, n_hidden, n_flush; static int cache_full;
 /* checksum over everything */
@@ -393,7 +494,7 @@ static void draw_log_end(void) {
 /* The shapes nearly everything consists of: material 3cddb0 with geometry 3cd0d8, marked as fixed by the game. The way through the game's
    functions ends in the same vertices and the same state every time; it is taken once, its result kept (Geo, Strip) and looked at
    again every 32nd picture. Sets of quads (geometry 3ccf10) are the same thing with a list of indices (noquads.txt: the long way). */
-typedef struct { u32 key[8], lit, count, first, made; float scale[3]; u32 pad; } Geo;
+typedef struct { u32 key[8], lit; u16 count, first; float edge; u32 made; float scale[3]; u32 pad; } Geo;       /* 64 bytes; edge: the largest triangle */
 #define NGEO 1024
 #define NSTRIP 3072
 static Geo *geos; static Strip *strips; static u32 n_strips, n_fastdraw, n_slowgeo; int quads_off; static int rec_n = -1; static Strip rec[16]; static float rec_scale[3];
@@ -409,7 +510,7 @@ static void geo_pack(void) {
 }
 static void rec_add(const Kept *k, u32 type, float sx, float sy, float sz, int quad) {
     if (rec_n >= 16 || k->changes > 3 || (quad && (!quads_made || k->n > 8192))) { rec_n = 17; return; } Strip *b = rec + rec_n++; b->v = k->v; b->n = quad ? GU_TRIANGLES << 16 | k->n / 4 * 6 : GU_TRIANGLE_STRIP << 16 | k->n; b->type = quad ? type | GU_INDEX_16BIT : type; b->index = quad ? (u32)same : 0; rec_scale[0] = sx; rec_scale[1] = sy; rec_scale[2] = sz;
-    for (int i = 0; i < 3; i++) { b->c[i] = (k->lo[i] + k->hi[i]) * 0.5f; b->e[i] = k->hi[i] - b->c[i]; } b->c[3] = 1; b->e[3] = 0;
+    for (int i = 0; i < 3; i++) { b->c[i] = (k->lo[i] + k->hi[i]) * 0.5f; b->e[i] = k->hi[i] - b->c[i]; } b->c[3] = k->tab ? 2 : 1; b->e[3] = k->edge;
 }
 extern u32 node_call(u32 a, u32 b, u32 fn), node_call3(u32 a, u32 b, u32 c, u32 fn), hot_addr(u32 a);
 #define W32(a, o) (*(u32 *)((a) + (o)))
@@ -429,11 +530,12 @@ u32 n_shape(u32 vis, u32 shape) {                              /* 3cabc0(visitor
     if (d || !k->count || (!((frame_no + i) & 31) && k->made != frame_no) || frame_no - k->made > 32) {
         n_slowgeo++; rec_n = 0; node_call(vis, g, h); int n = rec_n; rec_n = -1; if (n != (h == h_geo ? (int)w[21] : 1) || !n || n > 16) { if (!d) k->count = 0; return 0; }
         u32 first = !d && k->count == n ? k->first : n_strips; if (first == n_strips) { if (n_strips + n > NSTRIP) { geo_full = 1; if (!d) k->count = 0; return 0; } n_strips = first + n; }
-        memcpy(k->key, key, 32); k->lit = lit; k->count = n; k->first = first; k->made = frame_no; k->pad = (rec[0].type & GU_NORMAL_8BIT) != 0; memcpy(k->scale, rec_scale, 12);
+        memcpy(k->key, key, 32); k->lit = lit; k->count = n; k->first = first; k->made = frame_no; k->pad = (rec[0].type & GU_NORMAL_8BIT) != 0; memcpy(k->scale, rec_scale, 12); k->edge = 0; for (int a = 0; a < n; a++) if (rec[a].e[3] > k->edge) k->edge = rec[a].e[3];
         if (memcmp(strips + first, rec, n * sizeof *rec)) { memcpy(strips + first, rec, n * sizeof *rec); if (me_on) { sceKernelDcacheWritebackRange(strips + first, n * sizeof *rec); record(R_FORGET, 1, 0); } } return 0;
     }
     n_draw += k->count; n_hit += k->count; n_fastdraw += k->count; if (!head(k->pad, model, k->scale[0], k->scale[1], k->scale[2], G32(0x6f6d00))) return 0;
-    u32 *p = record(R_STRIPS, W_STRIPS, O_DRAW * k->count); if (p) { p[1] = (u32)(strips + k->first); p[2] = k->count; }
+    const Strip *b = strips + k->first; int from = 0, n = k->count; if (cut_on() && cut_near((const float *)(shape + 20), k->edge)) for (int j = 0; j < n; j++) if (cut_box(b[j].c, b[j].e)) { Strip *o; int c = cut_strip(b + j, k->scale, &o); if (c < 0) continue; put_strips(b + from, j - from); put_strips(o, c); from = j + 1; }
+    put_strips(b + from, n - from);
     return 0;
 }
 /* 3cba10(visitor, node): the lights of the scene, 145 in a map, each at the end of a chain of matrices. The original multiplies all the chains out in every
@@ -487,6 +589,12 @@ static void run_end(void) {
     float *f = (float *)p; p[1] = light_of(run_lit); p[2] = n; for (int i = 0; i < 3; i++) f[3 + i] = run_geo->scale[i]; for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) f[6 + i * 3 + k] = model[i * 4 + k]; memcpy(p + W_RUN, run, n * 12);
     n_draw += run_strips; n_hit += run_strips; n_fastdraw += run_strips; n_runs++; n_run_shapes += n; run_strips = 0; same_matrix = 0;
 }
+static inline void run_one(u32 list, const Strip *b, int n) { if (!n) return; if (run_n == NRUN) run_end(); u32 *e = run[run_n++]; e[0] = list; e[1] = (u32)b; e[2] = n; run_strips += n; }
+static void run_put(u32 list, const Strip *b, int n, const float *ball) {      /* run_geo and run_lit are those of the shape */
+    if (!cut_on() || !cut_near(ball, run_geo->edge)) { run_one(list, b, n); return; } int from = 0;
+    for (int i = 0; i < n; i++) if (cut_box(b[i].c, b[i].e)) { Strip *o; int k = cut_strip(b + i, run_geo->scale, &o); if (k < 0) continue; run_one(list, b + from, i - from); run_one(list, o, k); from = i + 1; }
+    run_one(list, b + from, n - from);
+}
 #ifdef DRAWTIME
 static u32 slow_why[8];
 #define SLOW(i) (slow_why[i]++, 0)
@@ -504,7 +612,7 @@ static int run_add(u32 shape, const u32 *tbl, u32 h_mat, u32 h_geo, u32 h_quad) 
     u32 hg = tbl[*(u16 *)(g + 6)]; if (hg != h_geo && (hg != h_quad || quads_off)) return SLOW(1); if (!(B8(g, 11) & 1)) return SLOW(2); if (!k || !k->count) return SLOW(3); if (!((frame_no + i) & 31)) return SLOW(4); if (frame_no - k->made > 32) return SLOW(5);
     if ((w[16] ^ k->key[1]) | (w[17] ^ k->key[2]) | (w[18] ^ k->key[3]) | (w[19] ^ k->key[4]) | (w[20] ^ k->key[5]) | (w[21] ^ k->key[6]) | ((hg == h_geo ? w[23] : ~0u) ^ k->key[7])) return SLOW(6);
     if (run_n && (run_n == NRUN || run_lit != k->pad || (run_geo != k && memcmp(run_geo->scale, k->scale, 12)))) run_end(); run_geo = k; run_lit = k->pad;
-    u32 *e = run[run_n++]; e[0] = mats[h].list; e[1] = (u32)(strips + k->first); e[2] = k->count; run_strips += k->count; state = st; return 1;
+    run_put(mats[h].list, strips + k->first, k->count, (const float *)(shape + 20)); state = st; return 1;
 }
 /* The land as a table. Its up to 1000 blocks have one matrix and hardly ever change, but each went the whole way in every picture: view, queue, shape, record, about 12 us.
    Now the queue gets one entry for each list of blocks (mark; a map has about three lists); n_direct writes the runs from the table, in the order of scale, light and material. The Media Engine does the rest.
@@ -550,21 +658,21 @@ u32 land_pick(u32 s, u32 list, const float *m, float k) {
         u32 x = land->ord[f + i]; const LandItem *e = land->it + x; const float *c = e->c; float r = c[3] * k;
         if (r >= 0) { float z = c[0] * m2 + c[1] * m6 + c[2] * m10 + m14, a = p20 * z; if (p37 - z <= -r || z + p41 <= -r) continue; float h = c[0] * m0 + c[1] * m4 + c[2] * m8 + m12; if (a - h <= -r || a + h <= -r) continue;
             a = p28 * z; h = c[0] * m1 + c[1] * m5 + c[2] * m9 + m13; if (a - h <= -r || a + h <= -r) continue; }
-        land->in[f + in++] = x;
+        land->in[f + in++] = x | (r >= 0 && c[0] * m2 + c[1] * m6 + c[2] * m10 + m14 < 1.8f * r + 10) << 15;
     }
-    l->n_in = in; n_land_pics++; if (!in) return 1; land->left++; return l->mark = land->it[land->in[f]].b;
+    l->n_in = in; n_land_pics++; if (!in) return 1; land->left++; return l->mark = land->it[land->in[f] & 0x7fff].b;
 }
 static u32 land_draw(LandList *l, u32 vis, const u32 *tbl, u32 h_mat, u32 h_geo, u32 h_quad) {
     static u16 slow[NLAND]; u32 ns = 0, last = ~0u, r = 0;
     for (u32 i = 0; i < l->n_in; i++) {
-        LandItem *k = land->it + land->in[l->first + i]; if (!k->ok || frame_no - k->made > 32 || !((frame_no + k->gi) & 31)) { slow[ns++] = land->in[l->first + i]; continue; }
+        u32 x = land->in[l->first + i], near = x >> 15; x &= 0x7fff; LandItem *k = land->it + x; if (!k->ok || frame_no - k->made > 32 || !((frame_no + k->gi) & 31)) { slow[ns++] = x; continue; }
         u32 m = k->mat; if (land->m[m].pic != frame_no + 1) {
             land->m[m].pic = frame_no + 1; land->m[m].list = 0; u32 a = land->m[m].a, tl = W32(a, 32), tx = tl && W32(tl, 24) ? W32(tl, 64) : 0; const u32 *st = (const u32 *)(a + 128);
             if (tbl[*(u16 *)(a + 6)] == h_mat && tl && *(s16 *)(a + 228) == *(u16 *)(W32(a, 28) + 28) && !(tx && W32(tx, 20)) && ((st[6] & 2) | alpha_used(st)) == land->m[m].lit) { if (tx) W32(a, 220) = 147; land->m[m].list = state_of(st); same_matrix = 0; }
         }
-        if (!land->m[m].list) { slow[ns++] = land->in[l->first + i]; continue; }
+        if (!land->m[m].list) { slow[ns++] = x; continue; }
         if (k->order >> 8 != last || run_n == NRUN) { run_end(); run_geo = geos + k->gi; run_lit = k->lit; last = k->order >> 8; }
-        u32 *e = run[run_n++]; e[0] = land->m[m].list; e[1] = k->strip; e[2] = k->n; run_strips += k->n;
+        if (near) run_put(land->m[m].list, (const Strip *)k->strip, k->n, k->c); else { u32 *e = run[run_n++]; e[0] = land->m[m].list; e[1] = k->strip; e[2] = k->n; run_strips += k->n; }
     }
     run_end(); l->n_in = 0; land->left--; n_land_slow += ns;
     for (u32 i = 0; i < ns; i++) { LandItem *k = land->it + slow[i]; r = node_call(vis, k->b, tbl[*(u16 *)(k->b + 6)]); if ((s32)r < 0) break; land_learn(l, k, tbl, h_mat, h_geo, h_quad); }
@@ -589,6 +697,28 @@ u32 n_direct(u32 vis, u32 node) {
     run_end(); B8(s, 164) = 0; return r;
 }
 extern u32 orig_addr(u32 a);
+/* The longest side of a triangle in a set: only large ones can be lost beside the camera (cut_box) */
+static float edge_of(const Src *q, u32 n, u32 prim, float sx, float sy, float sz) {
+    float c[3][3] = {{0}}, most = 0; const u8 *a = q->pc; const float s[3] = {sx, sy, sz}; for (u32 i = 0; i < n; i++, a += q->cs) {
+        float *o = c[i % 3]; for (int k = 0; k < 3; k++) o[k] = (q->sh ? ((const s16 *)a)[k] : ((const float *)a)[k]) * s[k]; if (i < 2 || (prim == 2 && i % 3 != 2) || (prim == 4 && (i & 3) < 2)) continue;
+        const float *x = c[0], *y = c[1], *z = c[2]; if (!memcmp(x, y, 12) || !memcmp(y, z, 12) || !memcmp(x, z, 12)) continue;      /* two corners in one place: only joins pieces of a strip */
+        float d = 0, e = 0, f = 0; for (int k = 0; k < 3; k++) { float u = x[k] - y[k], v = y[k] - z[k], w = z[k] - x[k]; d += u * u; e += v * v; f += w * w; } if (d > most) most = d; if (e > most) most = e; if (f > most) most = f;
+    } return sqrtf(most);
+}
+/* Behind the vertices of a kept set of more than 64: for every 32 triangles of a strip, 16 of a list, the box (in 255ths of the whole one) and the largest triangle, so that cut_strip
+   looks at the few pieces near the camera and not at thousands of corners */
+#define TAB_BYTES(n) ((n) > 64 ? ((n) / 32 + 2) * sizeof(Chunk) + 15 & ~15u : 0)
+static void chunks_of(const Src *q, u32 n, u32 prim, const float *s, const Kept *k, Chunk *o) {
+    Src r = *q; const u32 step = prim == 2 ? 48 : 32, len = step + (prim == 3 ? 2 : 0); for (u32 i = 0; i < n; i += step, o++) {
+        u32 m = n - i < len ? n - i : len; r.pc = q->pc + i * q->cs; float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, e = k->edge > 0 ? edge_of(&r, m, prim, s[0], s[1], s[2]) / k->edge * 255 : 0; const u8 *a = r.pc;
+        for (u32 j = 0; j < m; j++, a += q->cs) for (int x = 0; x < 3; x++) { float z = (q->sh ? ((const s16 *)a)[x] : ((const float *)a)[x]) * s[x]; if (z < lo[x]) lo[x] = z; if (z > hi[x]) hi[x] = z; }
+        for (int x = 0; x < 3; x++) { float w = k->hi[x] - k->lo[x], f = w > 0 ? 255 / w : 0, h = (hi[x] - k->lo[x]) * f + 1; o->lo[x] = (int)((lo[x] - k->lo[x]) * f); o->hi[x] = h > 255 ? 255 : (int)h; } o->edge = e > 254 ? 255 : (int)e + 1;
+    }
+}
+static __attribute__((noinline)) void kept_edge(Kept *k, const Src *q, u32 n, u32 prim, float sx, float sy, float sz) {       /* once for a set that is still the same after some pictures, or goes into strips */
+    if (k->edge >= 0) return; float s[3] = {1, 1, 1}; if (q->sh) s[0] = sx / 32768, s[1] = sy / 32768, s[2] = sz / 32768;
+    k->edge = edge_of(q, n, prim, s[0], s[1], s[2]); if (k->tab) chunks_of(q, n, prim, s, k, (Chunk *)(k->v + ((q->size * n + 15) & ~15u)));
+}
 u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primitive, first, count, saved list) */
     u32 prim = f->r[4], first = f->r[5], n = f->r[6], fmt = G32(0x6f6d10); const float *lo = 0, *hi = 0; Src q = {(u8 *)G32(0x6f6d14), (u8 *)G32(0x6f6d18), (u8 *)G32(0x6f6d1c), (u8 *)G32(0x6f6d20)};
     q.ct = fmt >> 24 & 15; q.cn = fmt >> 28 & 15; q.tt = fmt >> 16 & 15; q.tn = fmt >> 20 & 15; q.rt = fmt >> 8 & 15; q.rn = fmt >> 12 & 15; q.nt = fmt & 15; q.nn = fmt >> 4 & 15;
@@ -600,7 +730,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
     q.cs = q.ct == 2 ? q.cn * 2 : q.ct == 4 ? q.cn * 4 : q.cn; q.ts = q.tt == 2 ? q.tn * 2 : q.tt == 4 ? q.tn * 4 : q.tn; q.rs = q.rt == 4 ? q.rn * 4 : q.rn; q.ns = q.nt == 4 ? q.nn * 4 : q.nn;
     q.pc += first * q.cs; q.pt += first * q.ts; q.pr += first * q.rs; q.pn += first * q.ns; if (q.rn == 1) q.rs = 0;
     static const u32 none[4]; if (!q.tn) q.pt = (const u8 *)none; if (!q.rn) q.pr = (const u8 *)none; if (!q.nn) q.pn = (const u8 *)none;      /* not set by the game: what the last set left there must not get into the key */
-    const u16 *index = 0; u8 *v = 0; float sx = 1, sy = 1, sz = 1; if (q.sh) { sx = GF(0x6f7340); sy = GF(0x6f7344); sz = GF(0x6f7348); }
+    const u16 *index = 0; u8 *v = 0; float sx = 1, sy = 1, sz = 1, edge = 1e9f; int tab = 0; if (q.sh) { sx = GF(0x6f7340); sy = GF(0x6f7344); sz = GF(0x6f7348); }
     if (prim >= 5) {
         u32 set = f->r[16], ob = f->r[17]; static u32 said; if (q.ct != 4 || q.cn != 4) return 0; if (said < 6 && ++said) say("skin prim %u n %u uv %d*%d normals %d*%d\n", (unsigned)prim, (unsigned)n, q.tt, q.tn, q.nt, q.nn);
         const u32 *bl = *(u32 **)(set + (prim == 6 ? 96 : 92)); Skinned *k = skin_set(&q, n, bl); for_me = me_on; v = pool(24 * (k ? k->nu : n) + 127); for_me = 0; if (!v) return 0; v = (u8 *)(((u32)v + 63) & ~63u);      /* whole cache lines */
@@ -611,22 +741,23 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
         if (!k) { if (hole == NKEPT && frame_no - kept[old].used > 40) hole = old; if (hole < NKEPT) { h = hole; k = kept + h; t = 0; k->v = 0; k->changes = 0; k->born = 0; } else { h = h0; k = kept + h; t = 8; } }
         if (t < 8) k->used = frame_no;
         n_nokeep += t == 8;
-        if (t < 8 && k->v && rec_n >= 0) move_up(k, h, (q.size * n + 15) & ~15u);
-        if (fixed_set && t < 8 && k->v && k->changes <= 3 && rec_n < 0 && ((frame_no + h) & 7)) { n_hit++; v = k->v; lo = k->lo; hi = k->hi; goto live; }   /* marked as fixed by the game */
+        if (t < 8 && k->v && rec_n >= 0) move_up(k, h, ((q.size * n + 15) & ~15u) + k->tab);
+        if (fixed_set && t < 8 && k->v && k->changes <= 3 && rec_n < 0 && ((frame_no + h) & 7)) { n_hit++; v = k->v; lo = k->lo; hi = k->hi; if (k->edge < 0 && frame_no - k->born > 3) kept_edge(k, &q, n, prim, sx, sy, sz); edge = k->edge < 0 ? 1e9f : k->edge; tab = k->tab != 0 && k->edge >= 0; goto live; }   /* marked as fixed by the game */
         u32 sig = pick(q.pc, q.cs * n) + pick(q.pt, q.ts * n) * 3 + pick(q.pr, q.rs ? q.rs * n : 4) * 5 + pick(q.pn, q.ns * n) * 7;
         u32 full = 0; int look = !fixed_set && t < 8 && (!k->v || ((frame_no + h) & 15) == 0 || k->sig != sig);
         if (look) { full = whole(q.pc, q.cs * n) + whole(q.pt, q.ts * n) * 3 + whole(q.pr, q.rs ? q.rs * n : 4) * 5 + whole(q.pn, q.ns * n) * 7; if (k->v && k->full != full) sig ^= 0x55555555 & -(k->sig == sig); }
         if (t < 8 && k->v && k->changes > 3) { if (k->sig != sig) k->changes = 4; else if (++k->changes > (n >= 500 ? 12 : 200)) k->changes = 0;       /* large ones (the ground after an explosion) count as at rest again after 8 pictures */ k->sig = sig; k->full = full; goto live; }
-        if (t < 8 && !(k->v && k->sig == sig)) { int ch = k->v ? k->changes + 1 : 0; u32 need = (q.size * n + 15) & ~15u; u8 *to;       /* new, or changed: then in a new place, the GE may still read the old one */
+        if (t < 8 && !(k->v && k->sig == sig)) { int ch = k->v ? k->changes + 1 : 0; u32 tab = TAB_BYTES(n), need = ((q.size * n + 15) & ~15u) + tab; u8 *to;       /* new, or changed: then in a new place, the GE may still read the old one */
             to = place(need, h);
             
 #ifdef WHY
             { static u32 c; if (n_draw > 900 && (frame_no % 50) < 2 && c < 700) { c++; say("NEW pic %u set %x %x %x %x n %u fmt %x fixed %d had %d changes %d born %d used %d place %d ra %x\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)fmt, fixed_set, k->v != 0, k->changes, (int)(frame_no - k->born), 0, to != 0, (unsigned)f->r[31]); } }
 #endif
             if (to) { build(&q, n, to); n_kept++; *k = (Kept){(u32)q.pc, (u32)q.pt, (u32)q.pr, (u32)q.pn, fmt ^ q.lit ^ q.small << 2, first, n, sig, full, to, ch, {0}, {0}, frame_no, frame_no}; for (int a = 0; a < 3; a++) { k->lo[a] = 1e30f; k->hi[a] = -1e30f; }
-                const u8 *pc = q.pc; float sc[3] = {sx / 32768, sy / 32768, sz / 32768}; for (u32 i = 0; i < n; i++, pc += q.cs) for (int a = 0; a < 3; a++) { float z = q.sh ? ((s16 *)pc)[a] * sc[a] : ((float *)pc)[a]; if (z < k->lo[a]) k->lo[a] = z; if (z > k->hi[a]) k->hi[a] = z; } }
+                const u8 *pc = q.pc; float sc[3] = {sx / 32768, sy / 32768, sz / 32768}; for (u32 i = 0; i < n; i++, pc += q.cs) for (int a = 0; a < 3; a++) { float z = q.sh ? ((s16 *)pc)[a] * sc[a] : ((float *)pc)[a]; if (z < k->lo[a]) k->lo[a] = z; if (z > k->hi[a]) k->hi[a] = z; }
+    k->edge = -1; k->tab = tab; }
         } else n_hit++;
-        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set) rec_add(k, type, sx, sy, sz, prim == 4); lo = k->lo; hi = k->hi; }
+        if (t < 8 && k->v && k->sig == sig) { v = k->v; if (rec_n >= 0 && fixed_set) { kept_edge(k, &q, n, prim, sx, sy, sz); rec_add(k, type, sx, sy, sz, prim == 4); } else if (k->edge < 0 && frame_no - k->born > 3) kept_edge(k, &q, n, prim, sx, sy, sz); lo = k->lo; hi = k->hi; if (k->edge < 0 && frame_no - k->born > 3) kept_edge(k, &q, n, prim, sx, sy, sz); edge = k->edge < 0 ? 1e9f : k->edge; tab = k->tab != 0 && k->edge >= 0; }
     }
 #ifdef WHY
     static u32 why_n; if (!v && n_draw > 900 && (frame_no % 50) < 2 && why_n < 700) { why_n++; say("WHY pic %u set %x %x %x %x n %u prim %u fmt %x fixed %d small %d rec %d room %d\n", (unsigned)frame_no, (unsigned)(u32)q.pc, (unsigned)(u32)q.pt, (unsigned)(u32)q.pr, (unsigned)(u32)q.pn, (unsigned)n, (unsigned)prim, (unsigned)fmt, fixed_set, q.small, rec_n, in_ram.full_at == frame_no); }
@@ -640,7 +771,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
 #endif
     if (!v) { v = pool(q.size * n); if (!v) return 0; build(&q, n, v); }
     int lit = type & GU_NORMAL_8BIT ? (state[6] & 2) : 0; if (!head(lit, model, sx, sy, sz, G32(0x6f6d00))) return 0;
-    if (prim == 4) quads(type, q.size, n, v, lo, hi); else draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type | (index ? GU_INDEX_16BIT : 0), n, index, v, lo, hi);
+    if (prim == 4) quads(type, q.size, n, v, lo, hi, edge, tab, sx, sy, sz); else if (!index && cut_draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type, n, 0, v, lo, hi, edge, tab, sx, sy, sz)) ; else draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type | (index ? GU_INDEX_16BIT : 0), n, index, v, lo, hi);
     return 0;
 }
 u32 gx_model(Frame *f, Ctx *c) { memcpy(model, (void *)f->r[4], 64); same_matrix = 0; return 0; }
@@ -676,7 +807,7 @@ u32 gx_particles(Frame *f, Ctx *c) {
       if (frame_no != last && frame_no % 100 == 0) { last = frame_no; say("PARTICLES in 100 pictures: %u sets, %u points, %u of them shown; sets with none %u, outside %u, transparent %u, below 2 pixels %u; proj %f %f %f %f\n", (unsigned)calls, (unsigned)pts, (unsigned)vis_n, (unsigned)none, (unsigned)out, (unsigned)clear, (unsigned)small, proj[0], proj[5], proj[10], proj[11]); calls = none = out = clear = small = pts = vis_n = 0; } }
 #endif
     if (!k) return 0; n_draw++; n_vert += k; static const float id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    if (head(0, id, 1, 1, 1, 0)) quads(GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 20, k, (u8 *)o, 0, 0); return 0;
+    if (head(0, id, 1, 1, 1, 0)) { float lo[3], hi[3]; box_of(&o->x, 5, k, lo, hi); cut_m = id; quads(GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 20, k, (u8 *)o, lo, hi, 1e9f, 0, 1, 1, 1); cut_m = model; } return 0;
 }
 
 /* 3cf848(driver, set, sheet, page): camera-facing or flat sprites of one texture page, corners in the set's own space */
@@ -693,10 +824,14 @@ u32 gx_sprites(Frame *f, Ctx *c) {
         float x = pos[0], y = pos[1], q = pos[2]; *v++ = (struct V){u0, v0, c0, x - xx - yx, y - xy - yy, q}; *v++ = (struct V){u1, v0, c0, x + xx - yx, y + xy - yy, q}; *v++ = (struct V){u0, v1, c1, x - xx + yx, y - xy + yy, q}; *v++ = (struct V){u1, v1, c1, x + xx + yx, y + xy + yy, q};
     }
     pool_back(o, n * 80, (u32)((u8 *)v - (u8 *)o)); int k = v - o; if (!k) return 0; n_draw++; n_vert += k; if (head(0, model, 1, 1, 1, G32(0x6f6d00)))
-    quads(GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 20, k, (u8 *)o, 0, 0); return 0;
+    { float lo[3], hi[3]; box_of(&o->x, 5, k, lo, hi); quads(GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 20, k, (u8 *)o, lo, hi, 1e9f, 0, 1, 1, 1); } return 0;
 }
 
 /* ---------- pictures ---------- */
+#ifdef BURST
+static u32 gaps[256][2]; static volatile u32 n_gaps;      /* pictures that stood longer than two vblanks: when, how long, draws */
+extern int sceKernelVolatileMemTryLock(int, void **, int *), sceKernelVolatileMemUnlock(int);
+#endif
 static void shot(int n) { extern int testing; if (!testing) return; extern char home[]; char s[160]; static int on = -1; if (on < 0) { SceUID q = sceIoOpen("noshots.txt", PSP_O_RDONLY, 0); on = q < 0; if (q >= 0) sceIoClose(q); } if (!on) return;   /* noshots.txt: not over USB, large writes beside others put usbhostfs out of step */
     snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, (void *)(0x44000000 + (frame_no - 1) % NFB * FB_SIZE), 512 * H * 2); sceIoClose(o); }
 void shot_of(u32 a, int n) { extern char home[]; char s[160]; snprintf(s, sizeof s, "%s/noshots.txt", home); SceUID q = sceIoOpen(s, PSP_O_RDONLY, 0); if (q >= 0) { sceIoClose(q); return; } snprintf(s, sizeof s, "%s/shot%d.raw", home, n); SceUID o = sceIoOpen(s, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); sceIoWrite(o, (void *)(a | 0x40000000), 512 * H * 2); sceIoClose(o); }
@@ -776,6 +911,9 @@ static int show_thread(SceSize n, void *a) {
         if (vc - t0 >= 60) { fps_show = (count * 60 + (vc - t0) / 2) / (vc - t0); count = 0; t0 = vc; }
         if ((s32)(drawn - next) <= 0) { n_late++; continue; }
         next++; u32 gap = vc - at; at = vc; n_gap[gap > 5 ? 5 : gap]++; n_shown++; count++; fps_draw(next % NFB * FB_SIZE);
+#ifdef BURST
+        if (gap > 2) { gaps[n_gaps & 255][0] = vc; gaps[n_gaps++ & 255][1] = gap | hist[next & 63].draws << 8; }
+#endif
         sceDisplaySetFrameBuf((void *)(0x04000000 + next % NFB * FB_SIZE), 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME);
     }
     return 0;
@@ -804,7 +942,7 @@ static void present(void *fb) {
     n_swaps++; if ((int)sceDisplayGetVcount() == swap_vc) { n_early++; if (wait) { u32 t = sceKernelGetSystemTimeLow(); sceDisplayWaitVblankStart(); idle_us += sceKernelGetSystemTimeLow() - t; } }
     sceDisplaySetFrameBuf(fb, 512, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME); swap_vc = sceDisplayGetVcount();
 }
-#ifdef VERTLOG
+#if defined VERTLOG || defined GUARDLOG
 unsigned vl_pic;
 #endif
 u32 n_over, busy_us; int gx_over;          /* gx_over: 1 too much work, 2 far too much (explosions) */
@@ -816,7 +954,7 @@ void gx_end(Frame *f, Ctx *c) {
     {   /* brake.txt: the work of every picture of a match takes that many percent longer; the emulator then behaves like the PSP (120) */
         static int brake = -1; if (brake < 0) { brake = 0; extern char home[]; char h[160] = {0}, b[8] = {0}; snprintf(h, sizeof h, "%s/brake.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, b, 7); sceIoClose(o); sscanf(b, "%d", &brake); } }
         if (brake > 0 && n_draw > 300) { u32 t = sceKernelGetSystemTimeLow(), w = t - t_frame - idle_us; if (w < 200000) while (sceKernelGetSystemTimeLow() - t < w * brake / 100) ; } }
-#ifdef VERTLOG
+#if defined VERTLOG || defined GUARDLOG
     { extern unsigned vl_pic; vl_pic = frame_no; }
 #endif
     if (skin_size) { if (skin_top) *skin_size = 0xee000000 | ((skin_top + 2047) / 2048 - 1) << 10 | 511; else *skin_kick = 0; }
@@ -833,6 +971,14 @@ void gx_end(Frame *f, Ctx *c) {
 #endif
     if (n_draw) { extern void trace_picture(u32); trace_picture(n_draw); }
     { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 60 == 0 && full >= 480 && full <= 1140) { last = full; shot(full / 60 - 7); } }
+#ifdef BURST
+    { static u32 told, wait; if (n_gaps != told && ++wait == 30) { say("GAPS"); for (; told != n_gaps; told++) say(" %u:%u/%u", (unsigned)gaps[told & 255][0], (unsigned)(gaps[told & 255][1] & 255), (unsigned)(gaps[told & 255][1] >> 8)); say("\n"); wait = 0; } }
+#endif
+#ifdef BURST                                                   /* series of 60 pictures that follow each other, in half size, to look for things that come and go: burst<n>.raw */
+    { static u32 match, no; static u16 *m; static int k = -1; if (n_draw > 200) match++; if (k < 0 && match % 260 == 150 && n_draw > 200) { void *q = 0; int z; if (sceKernelVolatileMemTryLock(0, &q, &z) >= 0 && q) { m = q; k = 0; say("BURST %u starts at picture %u\n", (unsigned)no, (unsigned)frame_no); } }
+      if (k >= 0) { const volatile u16 *f = (const volatile u16 *)(0x44000000 + (frame_no - 1) % NFB * FB_SIZE); u16 *o = m + k * (240 * 136); for (int y = 0; y < 136; y++, f += 1024) for (int x = 0; x < 240; x++) *o++ = f[x * 2];
+        if (++k == 60) { extern char home[]; char h[160]; snprintf(h, sizeof h, "%s/burst%u.raw", home, (unsigned)no++); SceUID o = sceIoOpen(h, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); for (int i = 0; i < 60; i++) sceIoWrite(o, m + i * (240 * 136), 240 * 136 * 2); sceIoClose(o); k = -1; match++; sceKernelVolatileMemUnlock(0); say("BURST written\n"); } } }
+#endif
 
 #ifdef NOGE
     if (n_draw > 300) { u32 *l = (u32 *)lists[frame_no & 1]; l[0] = 0x0f000000; l[1] = 0x0c000000; }      /* the graphics chip gets nothing to do: how much does it slow down the CPU? */
@@ -859,6 +1005,7 @@ void gx_report(void) {
     { extern void snd_report(void); snd_report(); } say("pictures %u, textures converted %u, dropped draws %u, longest GE time %u us, free heap %u\n", (unsigned)frame_no, (unsigned)n_tex, (unsigned)n_drop, (unsigned)ge_max, (unsigned)sceKernelTotalFreeMemSize());
     say("switches of the picture: %u, %u of them in the same vblank as the one before\n", (unsigned)n_swaps, (unsigned)n_early);
     say("land: %u pictures from the table, %u blocks the long way\n", (unsigned)n_land_pics, (unsigned)n_land_slow); say("runs: %u with %u shapes, %u shapes one by one\n", (unsigned)n_runs, (unsigned)n_run_shapes, (unsigned)n_run_not);
+    say("cut near the camera: %u triangles in %u pictures, no room %u times\n", (unsigned)n_cut_tri, (unsigned)n_cut_pics, (unsigned)n_cut_full);
     say("lights: %u, %u of them worked out\n", (unsigned)n_lights_in, (unsigned)n_lights_out);
     { extern u32 n_emitters, n_emitters_saved; say("emitters: %u turns, %u left out\n", (unsigned)n_emitters, (unsigned)n_emitters_saved); } say("shapes on the short way: %u draws, %u geometries on the long way, %u strips, made room %u times\n", (unsigned)n_fastdraw, (unsigned)n_slowgeo, (unsigned)n_strips, (unsigned)n_packs); say("vertices of a picture: %u KB of the video memory, %u KB beside it\n", (unsigned)vpool_n / 1024, (unsigned)pool_n / 1024); say("vertices kept: %u KB in the video memory, %u moved there later, %u searches for old ones\n", (unsigned)in_vram.bytes / 1024, (unsigned)n_moved, (unsigned)n_sweeps); say("fast textures: %u made, %u bytes\n", (unsigned)n_fast, (unsigned)tex_fast_bytes); say("pool %u; kept: %u converted, %u reused, %u hidden, %u flushes, %u bytes, %u without a place, %u sweeps\n", (unsigned)pool_n, (unsigned)n_kept, (unsigned)n_hit, (unsigned)n_hidden, (unsigned)n_flush, (unsigned)cache_n, (unsigned)n_nokeep, (unsigned)n_sweeps);
     for (u32 i = frame_no > 20 ? frame_no - 20 : 0; i + 1 < frame_no; i++) say("  picture %u: %u us since the last one, busy %u us, GE %u us, %u draws, %u vertices\n", (unsigned)i, (unsigned)hist[i & 63].cpu, (unsigned)hist[i & 63].busy, (unsigned)hist[i & 63].ge, (unsigned)hist[i & 63].draws, (unsigned)hist[i & 63].verts);

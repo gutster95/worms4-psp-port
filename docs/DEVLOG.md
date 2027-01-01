@@ -355,3 +355,14 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * Tried without gain: moving the limbs of far figures in every 2nd picture only.
 * What an explosion consists of now (drawing, ms): skinned figures 1.7, particles 1.5, shapes the game does not call fixed 1.0, 74 sets of lights 0.8.
 * `psp.sh` goes back to `host0:/` first: after playing from another folder PSPLink stayed there and did not find the program.
+
+## Things vanished right in front of the camera, and the camera could not be turned (1 January)
+
+* Seen by hand and in the menu's demo: beams, walls and rocks came and went when the camera was close. Series of 60 pictures in a row from the PSP (`-DBURST`) showed it, a count in PPSSPP (`-DGUARDLOG`) the reason:
+  the GE drops a triangle with a corner more than 2048 pixels beside the middle. In one picture ten triangles were missing that cover 107,000 of 130,560 pixels.
+* Now such triangles are cut by us (ARCHITECTURE, "Triangles close to the camera"). Count after that: none in the matches on StormTheCastle and ReSubmission, one picture right after loading on RiverBoatHarbour.
+* Price: at first 15 ms a picture (every corner of large sets read from the video memory), now about 0.7 ms on StormTheCastle and 1 to 2 ms in the explosions of ReSubmission.
+  What made the difference: longest side of a set known in advance, boxes for groups of corners, the sky left out, the sphere of a shape asked first.
+* The table of resting parts (128 KB) moved from the program to the graphics memory: with the new code the program was too large to start ("no memory 800200d9").
+* Camera: until now the PSP version had no right stick, L2, R2, L3, R3, so the camera could not be turned at all. L is a shift for them now. Tried on the PSP with scripted buttons: turning, view from above with moving,
+  distance, behind the worm.
