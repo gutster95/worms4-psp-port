@@ -33,6 +33,9 @@ with `LIVEMASK=1`).
 | behind it | graphics memory: display lists, vertex pools, kept vertices, converted textures; the PS2 sound chip's 2 MB |
 | video memory (4 MB, PSP-2000 and later) | five pictures of 512 x 272 in 16 bits, the depth buffer, kept vertices (about 1.9 MB), at the end two times 160 KB for the vertices of a picture and 128 KB for figures. Vertices belong here: read from the main memory they make the CPU wait. The Media Engine cannot reach it. |
 
+Started from the PSP's menu a program gets only 51 MB, started by another program 55 (ARK-5). The loader needs 54.5 MB and starts itself once more through `sctrlKernelLoadExecVSHMs2` if there is less
+(`sceKernelLoadExec` refuses with 80020149). `again.txt` marks the second start; if memory is missing then too, a message says so.
+
 ## Runtime (`runtime/boot`)
 * `kernel.c`: PS2 threads and semaphores on PSP threads. The main thread must stay on its own PSP stack: moving sp to the
   top of the PS2 memory, as the game does, froze the real PSP.

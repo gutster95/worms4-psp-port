@@ -3,6 +3,9 @@
 #include "me.h"
 #include "../core/watchdog.h"
 #include <psppower.h>
+#include <pspctrl.h>
+#include <pspdebug.h>
+#include <psploadexec_kernel.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -12,8 +15,25 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_MAIN_THREAD_STACK_SIZE_KB(512);
 PSP_HEAP_SIZE_KB(256);
 static SceUID out = -1; int testing; static Ctx ctx __attribute__((aligned(16)));
-void say(const char *f, ...) { if (out < 0) return; char s[400]; va_list v; va_start(v, f); int n = vsnprintf(s, sizeof s, f, v); va_end(v); if (n > 399) n = 399; sceIoWrite(out, s, n); }
-void finish(void) { static volatile int once; if (once++) sceKernelSleepThread(); me_stop(); say("done\n"); sceIoClose(out); sceKernelExitGame(); sceKernelSleepThread(); }
+/* On the memory stick what was written only counts once the file is closed: a log of a start that hangs would be empty. So the first lines are closed one by one;
+   the later ones are only put aside and written by a thread of low priority, because a write costs the game some ms. */
+static int sure; static SceUID sure_one; extern char home[]; static char put[2][6144]; static int put_n, put_at;
+static void sure_write(const char *s, int n) { char p[160]; snprintf(p, sizeof p, "%s/results.txt", home); sceIoWrite(out, s, n); sceIoClose(out); out = sceIoOpen(p, PSP_O_WRONLY | PSP_O_APPEND, 0777); }
+static void say_sure(const char *s, int n) {
+    static int lines; sceKernelWaitSema(sure_one, 1, 0);
+    if (lines < 250) { lines++; sure_write(s, n); } else if (put_n + n <= (int)sizeof put[0]) { memcpy(put[put_at] + put_n, s, n); put_n += n; }
+    sceKernelSignalSema(sure_one, 1);
+}
+static void sure_flush(void) { sceKernelWaitSema(sure_one, 1, 0); int n = put_n, k = put_at; put_at ^= 1; put_n = 0; sceKernelSignalSema(sure_one, 1); if (n) sure_write(put[k], n); }
+static u32 real_mhz(void);
+static int sure_thread(SceSize n, void *p) { for (int i = 0;; i++) { sceKernelDelayThread(2000000); if (i % 5 == 0) say("real clock %u MHz\n", (unsigned)real_mhz()); sure_flush(); } return 0; }
+void say(const char *f, ...) { if (out < 0) return; char s[400]; va_list v; va_start(v, f); int n = vsnprintf(s, sizeof s, f, v); va_end(v); if (n > 399) n = 399; if (sure) { say_sure(s, n); return; } sceIoWrite(out, s, n); }
+extern int sctrlKernelLoadExecVSHMs2(const char *, struct SceKernelLoadExecVSHParam *), sctrlKernelLoadExecVSHEf2(const char *, struct SceKernelLoadExecVSHParam *);
+static void next_program(void) {                                 /* next.txt: what a test run started from the memory stick starts at its end, e.g. PSPLink again */
+    static char p[128]; static struct SceKernelLoadExecVSHParam q; char h[160]; snprintf(h, sizeof h, "%s/next.txt", home); SceUID o = sceIoOpen(h, PSP_O_RDONLY, 0); if (o < 0) return; sceIoRead(o, p, sizeof p - 1); sceIoClose(o);
+    q.size = sizeof q; q.args = strlen(p) + 1; q.argp = p; q.key = "game"; sctrlKernelLoadExecVSHMs2(p, &q);
+}
+void finish(void) { static volatile int once; if (once++) sceKernelSleepThread(); me_stop(); say("done\n"); if (sure) sure_flush(); sceIoClose(out); if (testing) next_program(); sceKernelExitGame(); sceKernelSleepThread(); }
 void *emu_ptr(u32 a) { return (void *)a; }
 static u32 count(void) { return sceKernelGetSystemTimeWide() * 294912 / 1000; }
 static void unknown(u32 op, u32 pc) { static int n; if (n++ < 20) say("unknown instruction %08x at %06x\n", (unsigned)op, (unsigned)pc); }
@@ -58,21 +78,44 @@ static int exit_thread(SceSize n, void *p) {
 }
 /* 444 MHz is what the game runs at (the user's decision; 333 is too slow). Only ARK-5 can do it, in steps from 333; elsewhere it stays at 333. ARK keeps
    the clock until the PSP is restarted, so it may already be up. clock.txt: another number of MHz. */
+/* what ARK reports is what it was asked for; this counts. 512 instructions of one cycle each in a row, so that the cost of the
+   branch does not matter; best of eight (interrupts) */
+static u32 real_mhz(void) {
+    u32 best = ~0u; for (int i = 0; i < 8; i++) { u32 n = 400, t = sceKernelGetSystemTimeLow(); asm volatile(".set push\n.set noreorder\n1: .rept 512\n nop\n.endr\n addiu %0, %0, -1\n bnez %0, 1b\n nop\n.set pop" : "+r"(n)); t = sceKernelGetSystemTimeLow() - t; if (t < best) best = t; }
+    return 400 * 515 / (best ? best : 1);
+}
 extern void sctrlHENSetSpeed(int cpu, int bus); extern u32 sctrlHENGetSpeed(void);
 static void clock_up(void) {
     int mhz = 444; char t[8] = {0}; SceUID o = sceIoOpen("clock.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, t, 7); sceIoClose(o); sscanf(t, "%d", &mhz); } if (mhz > 444) mhz = 444;
     if (sceIoDevctl("kemulator:", 3, 0, 0, 0, 0) == 0) { scePowerSetClockFrequency(333, 333, 166); say("clock: emulator\n"); return; }
-    u32 was = sctrlHENGetSpeed(); if (was > 333) { say("clock: %u MHz already, %d asked for\n", (unsigned)was, mhz); return; }
-    scePowerSetClockFrequency(333, 333, 166); if (mhz > 333) { sctrlHENSetSpeed(mhz, mhz / 2); sceKernelDelayThread(100000); } say("clock: %u MHz, before %u, %d asked for\n", (unsigned)sctrlHENGetSpeed(), (unsigned)was, mhz);
+    u32 was = sctrlHENGetSpeed(); if (was > 333) { say("clock: %u MHz already, %d asked for\n", (unsigned)was, mhz); say("real clock %u MHz\n", (unsigned)real_mhz()); return; }
+    scePowerSetClockFrequency(333, 333, 166); say("real clock at 333: %u MHz\n", (unsigned)real_mhz()); if (mhz > 333) { sctrlHENSetSpeed(mhz, mhz / 2); sceKernelDelayThread(100000); } say("clock: %u MHz, before %u, %d asked for\n", (unsigned)sctrlHENGetSpeed(), (unsigned)was, mhz); say("real clock %u MHz\n", (unsigned)real_mhz());
 }
 static int stop_asked(void) { char s[160]; snprintf(s, sizeof s, "%s/stop.txt", home); SceUID o = sceIoOpen(s, PSP_O_RDONLY, 0); if (o < 0) return 0; sceIoClose(o); return 1; }      /* stop.txt: ends a run of more than 15 minutes cleanly */
-int main(void) {
-    getcwd(home, sizeof home);
-    SceUID m = sceKernelAllocPartitionMemory(2, "w4", PSP_SMEM_Addr, HOT + HOT_SIZE - BASE, (void *)BASE);   /* first of all: the heap goes behind it */
-    if (m >= 0) trace_memory();
+/* Started from the PSP's menu a program gets 51 MB, started by another program 55 (ARK-5, PSP-3000, measured): the 4 MB at the top are only given away with the second start. We need them,
+   so the program starts itself once more. The mark is a file (again.txt, deleted at the next start): the second argument did not show up in the log of the real PSP, and without a mark
+   a PSP with too little memory would start for ever. sceKernelLoadExec refuses that (80020149), ARK's own call does it. lowmem.txt: act as if there were too little
+   memory (1: at the first start, 2: always). */
+#define NEED 54500000u
+static void enough_memory(int argc, char **argv, int again) {
+    u32 have = sceKernelMaxFreeMemSize(); int r = 0; say("start %d, %d arguments, %u bytes free\n", again + 1, argc, (unsigned)have); char t = '0'; SceUID o = sceIoOpen("lowmem.txt", PSP_O_RDONLY, 0); if (o >= 0) { sceIoRead(o, &t, 1); sceIoClose(o); }
+    if (t == '2' || (t == '1' && !again)) have = 1; if (have >= NEED) return;
+    if (!again && argc > 0 && (!strncmp(argv[0], "ms0:", 4) || !strncmp(argv[0], "ef0:", 4))) {
+        static char a[200]; static struct SceKernelLoadExecVSHParam p; int n = snprintf(a, sizeof a - 8, "%s", argv[0]) + 1; p.size = sizeof p; p.args = n; p.argp = a; p.key = "game";
+        SceUID f = sceIoOpen("again.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777); if (f >= 0) { sceIoClose(f); say("starting again\n"); r = argv[0][0] == 'm' ? sctrlKernelLoadExecVSHMs2(a, &p) : sctrlKernelLoadExecVSHEf2(a, &p); sceIoRemove("again.txt"); }
+    }
+    say("not enough memory: %u bytes free, second start %08x\n", (unsigned)have, (unsigned)r);
+    pspDebugScreenInit(); pspDebugScreenPrintf("\n  Worms 4 cannot start: not enough memory.\n\n  Free: %u KB, needed: %u KB (%08x)\n\n  A PSP-2000, 3000 or Go with the custom firmware ARK is needed.\n  Set \"Use Extra Memory\" in the settings of ARK to Auto or Forced\n  and switch plugins off for games.\n\n  Press X to go back to the menu.\n", (unsigned)have / 1024, NEED / 1024, (unsigned)r);
+    SceCtrlData c; do { sceKernelDelayThread(50000); sceCtrlReadBufferPositive(&c, 1); } while (!(c.Buttons & PSP_CTRL_CROSS)); sceKernelExitGame(); sceKernelSleepThread();
+}
+int main(int argc, char **argv) {
+    getcwd(home, sizeof home); int again = sceIoRemove("again.txt") >= 0;
     /* seconds.txt makes it a test run, which ends by itself; without it the game is played: no end, no pictures, and the log only when there is a log.txt */
     char t[8] = {0}; int k = 5; SceUID w = sceIoOpen("seconds.txt", PSP_O_RDONLY, 0), l = sceIoOpen("log.txt", PSP_O_RDONLY, 0); if (w >= 0) { testing = 1; sceIoRead(w, t, 7); sceIoClose(w); sscanf(t, "%d", &k); } if (l >= 0) sceIoClose(l);
-    if (testing || l >= 0) out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (testing || l >= 0) out = sceIoOpen("results.txt", PSP_O_WRONLY | PSP_O_CREAT | (again ? PSP_O_APPEND : PSP_O_TRUNC), 0777); if (out >= 0 && !strncmp(home, "ms0", 3)) { sure_one = sceKernelCreateSema("log", 0, 1, 1, 0); sure = 1; SceUID w = sceKernelCreateThread("log", sure_thread, 0x6e, 0x2000, THREAD_ATTR_USER, 0); if (w >= 0) sceKernelStartThread(w, 0, 0); }
+    enough_memory(argc, argv, again);
+    SceUID m = sceKernelAllocPartitionMemory(2, "w4", PSP_SMEM_Addr, HOT + HOT_SIZE - BASE, (void *)BASE);   /* first of all: the heap goes behind it */
+    if (m >= 0) trace_memory();
     if (testing) { wd_report = report; wd_asked = stop_asked; watchdog(k, out); } clock_up();
     { SceUID t = sceKernelCreateThread("exit", exit_thread, 0x11, 0x2000, THREAD_ATTR_USER, 0); if (t >= 0) sceKernelStartThread(t, 0, 0); }
     say("free %u\n", (unsigned)sceKernelMaxFreeMemSize());

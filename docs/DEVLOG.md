@@ -394,3 +394,13 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
   block needs cutting also used the longest side of the first block of the run; now its own (`run_edge`). Table: 2048 places, 8 to look at; `geo_pack` is hardly needed any more, a third fewer shapes go the long way.
   Found by leaving out one part after the other in PPSSPP, which shows the same pictures. Now 0 wrong pictures on StormTheCastle, RiverBoatHarbour, TurkishDelights, Saboteurs (PPSSPP), the demo and ReSubmission (PSP);
   what is still reported there is the camera flying through a beam or a tractor. Speed unchanged.
+
+## 1 Jan 2027: started from the memory stick
+* The converted game did not start from the PSP's menu (`no graphics memory 800200d9`); all earlier runs came through PSPLink. Measured on the PSP-3000 with ARK-5: 51 MB free after a start from the menu, 55 MB after
+  a start by another program. The loader needs the 4 MB, so it now starts itself once more if they are missing (`enough_memory`); if they are still missing it says so on the screen. The converter was not at fault.
+* First round from the stick: 14 to 19 fps for long stretches (RiverBoatHarbour). The reason was the log switched on for the diagnosis: each picture over the limit wrote a line, closing the file for each, which made
+  the next picture late as well (about 300 such lines). Quiet stretches of the same round: 28 to 30 fps. Now only the first 250 lines are closed one by one, the rest is collected and written every 2 s by a thread of low priority.
+* Second round, with the cheap log (ThisGameDoesDragon, two matches): 28 to 32 pictures in every second of play, 20 to 33 ms of work.
+* The mark of the second start is a file now: the second argument never showed up in the PSP's log, and without a mark a PSP with too little memory would restart for ever. Not yet seen in a log of the PSP.
+* `real_mhz` measures the clock with a loop of known length, because ARK reports only what it was asked for. Its first version (3 instructions a round) said 263 at 444: the branch costs more than one cycle there. Now
+  512 instructions in a row; PPSSPP says 332 at 333. The value on the PSP is still open.
