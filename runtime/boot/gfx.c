@@ -228,7 +228,8 @@ static float cut_least, cut_scale, cut_reach; static Strip *cuts; static int cut
 static int cut_on(void) {                                      /* is there a view with perspective, and room for the pieces? */
     if (cut_state < 0) return 0; if (!cut_state) { SceUID o = sceIoOpen("nocut.txt", PSP_O_RDONLY, 0); cut_state = 1; if (o >= 0) { sceIoClose(o); cut_state = -1; return 0; } if (!(cuts = gx_alloc(2 * NCUT * sizeof *cuts))) { cut_state = -1; say("no memory for cutting\n"); return 0; } sceKernelDcacheWritebackInvalidateRange(cuts, 2 * NCUT * sizeof *cuts); }
     if (cut_pic != frame_no + 1) cut_pic = frame_no + 1, cut_n = 0; if (proj[11] != -1) return 0;
-    cut_least = 7.4f * proj[14] / (proj[10] - 1) / proj[0]; cut_reach = (proj[0] + 8.45f) * 0.135f; { static float a, b, c; if (a != cut_m[0] || b != cut_m[1] || c != cut_m[2]) { a = cut_m[0]; b = cut_m[1]; c = cut_m[2]; cut_scale = sqrtf(a * a + b * b + c * c); } } return 1;
+    { static float a, b, c; if (a != proj[0] || b != proj[10] || c != proj[14]) { a = proj[0]; b = proj[10]; c = proj[14]; cut_least = 7.4f * c / (b - 1) / a; cut_reach = (a + 8.45f) * 0.135f; } }
+    { static float a, b, c; if (a != cut_m[0] || b != cut_m[1] || c != cut_m[2]) { a = cut_m[0]; b = cut_m[1]; c = cut_m[2]; cut_scale = sqrtf(a * a + b * b + c * c); } } return 1;
 }
 /* The first question, for whole shapes: is the sphere so near that a triangle of this size can have one end in view and the other where the GE gives up? */
 static inline int cut_near(const float *c, float edge) { const float *m = cut_m; return !(c[3] > 0) || -(m[2] * c[0] + m[6] * c[1] + m[10] * c[2] + m[14]) < (c[3] + edge * cut_reach) * cut_scale + 8; }
@@ -316,7 +317,7 @@ static __attribute__((noinline)) int cut_strip(const Strip *b, const float *sc, 
 static void put_strips(const Strip *b, int n) { if (!n) return; u32 *p = record(R_STRIPS, W_STRIPS, O_DRAW * n); if (p) { p[1] = (u32)b; p[2] = n; } }
 /* One set of vertices written by the main CPU, with or without a box: 1 if it was drawn in pieces (after head()) */
 static int cut_draw(u32 prim, u32 type, u32 n, const void *index, const void *v, const float *lo, const float *hi, float edge, int tab, float sx, float sy, float sz) {
-    if (!cut_on()) return 0; Strip b = {{0, 0, 0, 1}, {1e9f, 1e9f, 1e9f, 1e9f}, v, prim << 16 | n, type, (u32)index}, *o; if (lo) { for (int i = 0; i < 3; i++) { b.c[i] = (lo[i] + hi[i]) * 0.5f; b.e[i] = hi[i] - b.c[i]; } b.e[3] = edge; if (tab) b.c[3] = 2; if (!cut_box(b.c, b.e)) return 0; }
+    if (!cut_on()) return 0; Strip b = {{0, 0, 0, 1}, {1e9f, 1e9f, 1e9f, 1e9f}, v, prim << 16 | n, type, (u32)index}, *o; if (lo) { for (int i = 0; i < 3; i++) { b.c[i] = (lo[i] + hi[i]) * 0.5f; b.e[i] = hi[i] - b.c[i]; } b.e[3] = edge < 1e8f ? edge : 2 * sqrtf(b.e[0] * b.e[0] + b.e[1] * b.e[1] + b.e[2] * b.e[2]); if (tab) b.c[3] = 2; if (!cut_box(b.c, b.e)) return 0; }
     const float sc[3] = {sx, sy, sz}; int k = cut_strip(&b, sc, &o); if (k < 0) return 0; put_strips(o, k); return 1;
 }
 static u16 same[2048 * 6]; static int quads_made;
@@ -717,7 +718,13 @@ static void chunks_of(const Src *q, u32 n, u32 prim, const float *s, const Kept 
 }
 static __attribute__((noinline)) void kept_edge(Kept *k, const Src *q, u32 n, u32 prim, float sx, float sy, float sz) {       /* once for a set that is still the same after some pictures, or goes into strips */
     if (k->edge >= 0) return; float s[3] = {1, 1, 1}; if (q->sh) s[0] = sx / 32768, s[1] = sy / 32768, s[2] = sz / 32768;
+    /* all of it is shorter than any side that could matter: its size will do, and the table stays empty (everything everywhere) */
+    float x = k->hi[0] - k->lo[0], y = k->hi[1] - k->lo[1], z = k->hi[2] - k->lo[2], d = sqrtf(x * x + y * y + z * z); if (cut_least > 0 && d * cut_scale < cut_least * 0.8f) { k->edge = d; Chunk *t = (Chunk *)(k->v + ((q->size * n + 15) & ~15u)); if (k->tab) for (u32 i = 0; i <= n / 32; i++) t[i] = (Chunk){{0, 0, 0}, {255, 255, 255}, 255, 0}; return; }
     k->edge = edge_of(q, n, prim, s[0], s[1], s[2]); if (k->tab) chunks_of(q, n, prim, s, k, (Chunk *)(k->v + ((q->size * n + 15) & ~15u)));
+}
+static __attribute__((noinline)) int src_box(const Src *q, u32 n, float sx, float sy, float sz, float *o) {      /* box of a set that is new in every picture, from the game's data: otherwise cut_strip asks every corner */
+    if (q->sh ? q->cn < 3 : q->ct != 4 || q->cn < 3) return 0; const float s[3] = {q->sh ? sx / 32768 : 1, q->sh ? sy / 32768 : 1, q->sh ? sz / 32768 : 1}; const u8 *a = q->pc; for (int x = 0; x < 3; x++) o[x] = 1e30f, o[3 + x] = -1e30f;
+    for (u32 i = 0; i < n; i++, a += q->cs) for (int x = 0; x < 3; x++) { float z = (q->sh ? ((const s16 *)a)[x] : ((const float *)a)[x]) * s[x]; if (z < o[x]) o[x] = z; if (z > o[3 + x]) o[3 + x] = z; } return 1;
 }
 u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primitive, first, count, saved list) */
     u32 prim = f->r[4], first = f->r[5], n = f->r[6], fmt = G32(0x6f6d10); const float *lo = 0, *hi = 0; Src q = {(u8 *)G32(0x6f6d14), (u8 *)G32(0x6f6d18), (u8 *)G32(0x6f6d1c), (u8 *)G32(0x6f6d20)};
@@ -771,6 +778,7 @@ u32 gx_draw(Frame *f, Ctx *c) {                                /* 3d3298(primiti
 #endif
     if (!v) { v = pool(q.size * n); if (!v) return 0; build(&q, n, v); }
     int lit = type & GU_NORMAL_8BIT ? (state[6] & 2) : 0; if (!head(lit, model, sx, sy, sz, G32(0x6f6d00))) return 0;
+    float box[6]; if (!lo && n > 16 && n < 1000 && proj[11] == -1 && cut_state > 0) { if (src_box(&q, n, sx, sy, sz, box)) lo = box, hi = box + 3; }
     if (prim == 4) quads(type, q.size, n, v, lo, hi, edge, tab, sx, sy, sz); else if (!index && cut_draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type, n, 0, v, lo, hi, edge, tab, sx, sy, sz)) ; else draw(prim == 2 ? GU_TRIANGLES : GU_TRIANGLE_STRIP, type | (index ? GU_INDEX_16BIT : 0), n, index, v, lo, hi);
     return 0;
 }
