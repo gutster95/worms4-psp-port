@@ -59,6 +59,14 @@ static void gx_free(void *p); void gx_release(void *p) { gx_free(p); }
 static void gx_free(void *p) { if (p) ((Blk *)p - 1)->used = 0; }
 
 /* ---------- textures ---------- */
+#ifdef FLASHLOG                                                /* what happened to textures lately, told when a picture differs from the one before and the one after it (gx_end) */
+static struct { u32 pic, what, data, clut; } fl_ev[256]; static u32 fl_n;
+#define FL(w, t) (fl_ev[fl_n & 255].pic = frame_no, fl_ev[fl_n & 255].what = w, fl_ev[fl_n & 255].data = (t)->data, fl_ev[fl_n++ & 255].clut = (t)->clut)
+#define FLE(w, x) (fl_ev[fl_n & 255].pic = frame_no, fl_ev[fl_n & 255].what = w, fl_ev[fl_n & 255].data = (x), fl_ev[fl_n++ & 255].clut = 0)
+#else
+#define FL(w, t) ((void)0)
+#define FLE(w, x) ((void)0)
+#endif
 typedef struct { u32 data, clut, t0, up; u32 sig, csig; void *pix, *own, *fast; u8 levels, tried; u16 seen; u32 *pal; u16 tw, th, tbw; u8 fmt; u32 used; } Tex;
 #define NTEX 512
 static Tex tex[NTEX];
@@ -71,7 +79,7 @@ static void unswizzle8(u8 *out, const u8 *in, int w, int h) {  /* PSMT8 uploaded
 static u32 dbl(u32 c) { u32 a = c >> 24; a = a >= 128 ? 255 : a * 2; return (c & 0xffffff) | a << 24; }
 static void fast_free(Tex *t);
 static void convert(Tex *t) {
-    fast_free(t);
+    FL('c', t); fast_free(t);
     int w = 1 << (t->t0 >> 26 & 15), h = 1 << ((t->t0 >> 30) | 0), psm = t->t0 >> 20 & 63; h = t->th; t->tw = w; u8 *p = (u8 *)t->data; n_tex++;
     int bits = psm == 0x13 ? 8 : psm == 0x14 ? 4 : psm == 2 ? 16 : psm == 1 ? 24 : 32; t->fmt = psm == 0x13 ? GU_PSM_T8 : psm == 0x14 ? GU_PSM_T4 : psm == 2 ? GU_PSM_5551 : GU_PSM_8888;
     int row = bits == 24 ? w * 4 : w * bits / 8, need = row < 16 ? 16 : row; t->tbw = need * 8 / (bits == 24 ? 32 : bits);
@@ -86,7 +94,7 @@ static void convert(Tex *t) {
     t->sig = sample(p, w * h * bits / 8);
 }
 static void palette(Tex *t) {
-    fast_free(t);
+    FL('p', t); fast_free(t);
     int n = (t->t0 >> 20 & 63) == 0x14 ? 16 : 256; u32 *s = (u32 *)t->clut; if (!t->pal) t->pal = gx_alloc(n * 4); if (!t->pal) return;
     for (int i = 0; i < n; i++) t->pal[i] = dbl(s[n == 16 ? i : (i & ~0x18) | (i & 8) << 1 | (i & 16) >> 1]);
     t->csig = sample(s, n * 4);
@@ -98,7 +106,7 @@ static Tex *texture(const u32 *s) {
     u32 i = (data >> 4 ^ clut >> 9 ^ data >> 13) % NTEX, old = 0xffffffff, oi = i; Tex *t = 0;
     for (int k = 0; k < 8; k++) { Tex *q = &tex[(i + k) % NTEX]; if (q->data == data && q->clut == clut && q->t0 == (t0 & 0xfff00000) && q->th == h) { t = q; break; } if (q->used < old) { old = q->used; oi = (i + k) % NTEX; } }
     int bytes = w * h * (psm == 0x13 ? 2 : psm == 0x14 ? 1 : psm == 2 ? 4 : psm == 1 ? 6 : 8) / 2;
-    if (!t) { t = &tex[oi]; void *own = t->own; if (t->pal) gx_free(t->pal); fast_free(t); memset(t, 0, sizeof *t); t->own = own; t->data = data; t->clut = clut; t->t0 = t0 & 0xfff00000; t->th = h; t->up = s[19] >> 24;
+    if (!t) { t = &tex[oi]; if (t->data) FL(t->used + 2 > frame_no ? 'E' : 'e', t); void *own = t->own; if (t->pal) gx_free(t->pal); fast_free(t); memset(t, 0, sizeof *t); t->own = own; t->data = data; t->clut = clut; t->t0 = t0 & 0xfff00000; t->th = h; t->up = s[19] >> 24;
         /* another entry may have converted the same pixels already */
         t->sig = 0; for (int k = 0; k < NTEX; k++) if (&tex[k] != t && tex[k].data == data && tex[k].sig && tex[k].th == h && tex[k].sig == sample((void *)data, bytes) && !tex[k].own) { t->pix = tex[k].pix; t->sig = tex[k].sig; t->tw = tex[k].tw; t->tbw = tex[k].tbw; t->fmt = tex[k].fmt; break; }
         if (!t->sig) convert(t); if (psm >= 0x13 && clut >= BASE) palette(t);
@@ -120,7 +128,7 @@ static int nearest(const u32 *pal, int n, int r, int g, int b, int a) { int best
 static void fast_free(Tex *t) { if (t->fast) { tex_fast_bytes -= ((Blk *)t->fast - 1)->size; gx_free(t->fast); t->fast = 0; } t->tried = 0; t->seen = 0; }
 static void fast_make(Tex *t) {
     int bits = t->fmt == GU_PSM_T4 ? 4 : t->fmt == GU_PSM_T8 ? 8 : t->fmt == GU_PSM_5551 ? 16 : 32, w = t->tw, h = t->th; u32 row = t->tbw * bits / 8, total = 0; t->tried = 1;
-    if (h < 8 || (row & 15)) return; int lv = 0; for (int i = 0; i < 4; i++) { int lw = w >> i, lh = h >> i; if (i && (bits == 16 || lw * bits / 8 < 16 || lh < 8)) break; total += (i ? lw * bits / 8 : row) * lh; lv++; }
+    FL('f', t); if (h < 8 || (row & 15)) return; int lv = 0; for (int i = 0; i < 4; i++) { int lw = w >> i, lh = h >> i; if (i && (bits == 16 || lw * bits / 8 < 16 || lh < 8)) break; total += (i ? lw * bits / 8 : row) * lh; lv++; }
     if (tex_fast_bytes + total > TEX_FAST_MAX) return; u8 *o = gx_alloc(total), *tmp = gx_alloc(row * h); if (!o || !tmp) { gx_free(o); gx_free(tmp); return; }
     tex_fast_bytes += ((Blk *)o - 1)->size; n_fast++; memcpy(tmp, t->pix, row * h); swizzle(o, tmp, row, h); u32 at = row * h; const u32 *pal = t->pal; int n = bits == 4 ? 16 : 256; if (bits <= 8 && !pal) lv = 1;
     static u16 memo[4096]; memset(memo, 0xff, sizeof memo);                         /* colour (4 bits a channel) -> palette entry */
@@ -503,11 +511,12 @@ static void geo_clear(void) { if (geos) memset(geos, 0, NGEO * sizeof *geos); n_
 /* No room for more strips: records of this picture point at the ones there, so nothing may move before the next picture begins (before that was seen, land and sky had holes for
    one picture). Then what is still in use moves together, the rest is dropped. */
 static int geo_full; static u32 n_packs;
+static void land_moved(void);
 static void geo_pack(void) {
-    u16 *at = (u16 *)(strips + NSTRIP); memset(at, 0, NSTRIP * sizeof *at); u32 to = 0; geo_full = 0; n_packs++;
+    u16 *at = (u16 *)(strips + NSTRIP); memset(at, 0, NSTRIP * sizeof *at); u32 to = 0; geo_full = 0; n_packs++; FLE('G', n_strips);
     for (u32 i = 0; i < NGEO; i++) { Geo *k = geos + i; if (!k->key[0]) continue; if (!k->count || frame_no - k->made > 32) memset(k, 0, sizeof *k); else at[k->first] = i + 1; }
     for (u32 f = 0; f < NSTRIP; f++) if (at[f]) { Geo *k = geos + at[f] - 1; if (to != f) memmove(strips + to, strips + f, k->count * sizeof *strips); k->first = to; to += k->count; }
-    n_strips = to; if (to > NSTRIP * 7 / 8) geo_clear(); sceKernelDcacheWritebackRange(strips, NSTRIP * sizeof *strips);
+    n_strips = to; if (to > NSTRIP * 7 / 8) geo_clear(); land_moved(); sceKernelDcacheWritebackRange(strips, NSTRIP * sizeof *strips);
 }
 static void rec_add(const Kept *k, u32 type, float sx, float sy, float sz, int quad) {
     if (rec_n >= 16 || k->changes > 3 || (quad && (!quads_made || k->n > 8192))) { rec_n = 17; return; } Strip *b = rec + rec_n++; b->v = k->v; b->n = quad ? GU_TRIANGLES << 16 | k->n / 4 * 6 : GU_TRIANGLE_STRIP << 16 | k->n; b->type = quad ? type | GU_INDEX_16BIT : type; b->index = quad ? (u32)same : 0; rec_scale[0] = sx; rec_scale[1] = sy; rec_scale[2] = sz;
@@ -532,7 +541,7 @@ u32 n_shape(u32 vis, u32 shape) {                              /* 3cabc0(visitor
         n_slowgeo++; rec_n = 0; node_call(vis, g, h); int n = rec_n; rec_n = -1; if (n != (h == h_geo ? (int)w[21] : 1) || !n || n > 16) { if (!d) k->count = 0; return 0; }
         u32 first = !d && k->count == n ? k->first : n_strips; if (first == n_strips) { if (n_strips + n > NSTRIP) { geo_full = 1; if (!d) k->count = 0; return 0; } n_strips = first + n; }
         memcpy(k->key, key, 32); k->lit = lit; k->count = n; k->first = first; k->made = frame_no; k->pad = (rec[0].type & GU_NORMAL_8BIT) != 0; memcpy(k->scale, rec_scale, 12); k->edge = 0; for (int a = 0; a < n; a++) if (rec[a].e[3] > k->edge) k->edge = rec[a].e[3];
-        if (memcmp(strips + first, rec, n * sizeof *rec)) { memcpy(strips + first, rec, n * sizeof *rec); if (me_on) { sceKernelDcacheWritebackRange(strips + first, n * sizeof *rec); record(R_FORGET, 1, 0); } } return 0;
+        if (memcmp(strips + first, rec, n * sizeof *rec)) { memcpy(strips + first, rec, n * sizeof *rec); if (me_on) { sceKernelDcacheWritebackRange(strips + first, n * sizeof *rec); record(R_FORGET, 1, 0); } FLE('S', first); } return 0;
     }
     n_draw += k->count; n_hit += k->count; n_fastdraw += k->count; if (!head(k->pad, model, k->scale[0], k->scale[1], k->scale[2], G32(0x6f6d00))) return 0;
     const Strip *b = strips + k->first; int from = 0, n = k->count; if (cut_on() && cut_near((const float *)(shape + 20), k->edge)) for (int j = 0; j < n; j++) if (cut_box(b[j].c, b[j].e)) { Strip *o; int c = cut_strip(b + j, k->scale, &o); if (c < 0) continue; put_strips(b + from, j - from); put_strips(o, c); from = j + 1; }
@@ -630,6 +639,11 @@ static int land_same(const LandItem *k) {                      /* are the block,
     const u32 *w = (const u32 *)W32(k->b, 52); const Geo *g = geos + k->gi; if (!w || g->key[0] != (u32)w || W32(k->b, 56) != land->m[k->mat].a) return 0;
     return !((w[16] ^ g->key[1]) | (w[17] ^ g->key[2]) | (w[18] ^ g->key[3]) | (w[19] ^ g->key[4]) | (w[20] ^ g->key[5]) | (w[21] ^ g->key[6]) | (g->key[7] != ~0u && w[23] != g->key[7]) | !g->count | (g->lit ^ land->m[k->mat].lit));
 }
+/* The blocks for this picture were picked before it began, geo_pack comes after that: the table has to follow at once. Starting again with the next picture, as it was before, gave one
+   picture with the land and the sky drawn from strips that had moved: a flash every 5 to 10 seconds. */
+static void land_moved(void) {
+    if (!land) return; for (u32 i = 0; i < land->used; i++) { LandItem *k = land->it + i; if (k->ok && !(k->ok = land_same(k))) continue; if (k->ok) k->strip = (u32)(strips + geos[k->gi].first); } land->packs = n_packs;
+}
 static void land_learn(LandList *l, LandItem *k, const u32 *tbl, u32 h_mat, u32 h_geo, u32 h_quad) {
     u32 a = W32(k->b, 56), g = W32(k->b, 52), i, m = 0, s = 0; k->ok = 0; if (!a || !g || tbl[*(u16 *)(a + 6)] != h_mat || !(B8(g, 11) & 1)) return;
     u32 hg = tbl[*(u16 *)(g + 6)]; if (hg != h_geo && (hg != h_quad || quads_off)) return; const u32 *st = (const u32 *)(a + 128); u32 lit = (st[6] & 2) | alpha_used(st);
@@ -648,7 +662,7 @@ u32 land_pick(u32 s, u32 list, const float *m, float k) {
     static u32 seen; if (seen != frame_no) { seen = frame_no; land->left = 0; for (u32 i = 0; i < land->nl; i++) land->l[i].n_in = 0; if (land_fresh) land_fresh--; }
     LandList *l = land->l, *le = l + land->nl; while (l < le && l->list != list) l++;
     if (land->packs != n_packs || land->nm > 60 || land->ns > 250 || (l < le && l->n != n) || (l == le && (land->nl == NLISTS || land->used + n > NLAND))) {        /* start again; what is already picked for this picture stays with the old way: only before the first list */
-        if (land->left) return 0; land->packs = n_packs; land->nl = land->nm = land->ns = land->used = 0; l = le = land->l; if (n > NLAND) return 0; }
+        if (land->left) return 0; FLE('L', land->packs); land->packs = n_packs; land->nl = land->nm = land->ns = land->used = 0; l = le = land->l; if (n > NLAND) return 0; }
     u32 *lq = land->q + l->first, f;
     if (l == le) { l->list = list; l->first = land->used; l->n = n; l->sort = 1; l->n_in = 0; land->used += n; land->nl++; lq = land->q + l->first; for (u32 i = 0; i < n; i++) lq[i] = 0, land->ord[l->first + i] = l->first + i; } f = l->first;
     if (memcmp(lq, q, n * 4)) for (u32 i = 0; i < n; i++) if (lq[i] != q[i]) { LandItem *e = land->it + f + i; memset(e, 0, sizeof *e); lq[i] = e->b = q[i]; memcpy(e->c, (void *)(q[i] + 20), 16); }
@@ -864,7 +878,7 @@ void gx_begin(Frame *f, Ctx *c) {
         sceGuInit(); sceGuSetCallback(GU_CALLBACK_FINISH, ge_done); sceGuStart(GU_DIRECT, lists[0]); sceGuDispBuffer(W, H, 0, 512); sceGuFinish(); sceGuSync(0, 0); sceGuDisplay(GU_TRUE); }
     fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = vpool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_matrix = 0; light_list[0] = light_list[1] = 0;
     if (geo_full) geo_pack();
-    if (cache_full) { sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); if (skins) memset(skins, 0, NSKIN * sizeof *skins); skin_n = 0; cache_full = 0; n_flush++; }
+    if (cache_full) { FLE('K', 0); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); if (skins) memset(skins, 0, NSKIN * sizeof *skins); skin_n = 0; cache_full = 0; n_flush++; }
     sceGuStart(GU_SEND, lists[frame_no & 1]); sceGuDrawBuffer(GU_PSM_5650, (void *)(frame_no % NFB * FB_SIZE), 512); sceGuDepthBuffer((void *)(NFB * FB_SIZE), 512);
     skin_size = skin_kick = 0; skin_top = 0; if (vskin && me_on) {      /* how much there is to fetch is only known at the end */
         u32 *a = lists[frame_no & 1], from = sceGuCheckList() / 4; sceGuCopyImage(GU_PSM_8888, 0, 0, 512, VSKIN / 2048, 512, pools[frame_no & 1], 0, 0, 512, (void *)vskin); sceGuTexSync();
@@ -896,12 +910,17 @@ static void fps_draw(u32 offset) {
 }
 /* The last record; waits until the Media Engine is through. mecheck.txt: every 16th picture the main CPU does the same work into other memory and compares */
 static u32 n_skin_checked, n_skin_bad; static float skin_off;
+#ifdef FLASHLOG
+#define CHECK_ALL 1
+#else
+#define CHECK_ALL 0
+#endif
 static void records_end(void) {
     record(R_END, 1, O_END); record(R_LAST, 1, 0); MeResult r = {0, 0, 0}; const u32 *all = streams[frame_no & 1]; int ok = 0;
     if (me_on) {
         sceKernelDcacheWritebackRange(sp_sent, ((u32)sp - (u32)sp_sent + 63) & ~63u); me_publish(sp); u32 t = sceKernelGetSystemTimeLow(); ok = me_wait(&r); t = sceKernelGetSystemTimeLow() - t; me_waits += t; if (t > me_wait_max) me_wait_max = t; me_pics++;
         if (!ok) { say("the Media Engine does not answer any more\n"); me_stop(); }
-        else if (check_mem && !(frame_no & 15)) { MeResult q = {0, 0, 0}; me_work(all, 0, (u32)check_mem - (u32)outs[frame_no & 1], 0, &q); n_skin_checked += q.skinned; n_skin_bad += q.skin_bad; if (q.skin_off > skin_off) skin_off = q.skin_off; const u32 *a = (u32 *)((u32)outs[frame_no & 1] | 0x40000000), *b = (u32 *)((u32)check_mem | 0x40000000); u32 d = q.words != r.words; for (u32 i = 0; i < q.words && i < r.words; i++) if (a[i] != b[i]) { if (d++ == 0 && n_differ < 8) say("CHECK word %u: main CPU %08x, Media Engine %08x\n", (unsigned)i, (unsigned)b[i], (unsigned)a[i]); } n_check++; if (d) { if (n_differ++ < 8) say("CHECK picture %u: %u of %u words differ (%u)\n", (unsigned)frame_no, (unsigned)d, (unsigned)q.words, (unsigned)r.words); } }
+        else if (check_mem && (!(frame_no & 15) || CHECK_ALL)) { MeResult q = {0, 0, 0}; me_work(all, 0, (u32)check_mem - (u32)outs[frame_no & 1], 0, &q); n_skin_checked += q.skinned; n_skin_bad += q.skin_bad; if (q.skin_off > skin_off) skin_off = q.skin_off; const u32 *a = (u32 *)((u32)outs[frame_no & 1] | 0x40000000), *b = (u32 *)((u32)check_mem | 0x40000000); u32 d = q.words != r.words; for (u32 i = 0; i < q.words && i < r.words; i++) if (a[i] != b[i]) { if (d++ == 0 && n_differ < 8) say("CHECK word %u: main CPU %08x, Media Engine %08x\n", (unsigned)i, (unsigned)b[i], (unsigned)a[i]); } n_check++; if (d) { if (n_differ++ < 8) say("CHECK picture %u: %u of %u words differ (%u)\n", (unsigned)frame_no, (unsigned)d, (unsigned)q.words, (unsigned)r.words); } }
     }
     if (!ok) me_work(all, 0, 0, 0, &r); n_hidden += r.hidden; n_vert += r.verts; n_words += r.words;
 }
@@ -984,6 +1003,11 @@ void gx_end(Frame *f, Ctx *c) {
     { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 60 == 0 && full >= 480 && full <= 1140) { last = full; shot(full / 60 - 7); } }
 #ifdef BURST
     { static u32 told, wait; if (n_gaps != told && ++wait == 30) { say("GAPS"); for (; told != n_gaps; told++) say(" %u:%u/%u", (unsigned)gaps[told & 255][0], (unsigned)(gaps[told & 255][1] & 255), (unsigned)(gaps[told & 255][1] >> 8)); say("\n"); wait = 0; } }
+#endif
+#ifdef FLASHLOG
+    if (n_draw > 200 && frame_no) { static u16 pic[3][34 * 60]; static u32 no[3], k, n; u16 *o = pic[k % 3]; const volatile u16 *f = (const volatile u16 *)(0x44000000 + (frame_no - 1) % NFB * FB_SIZE + 4 * 1024); for (int y = 0; y < 34; y++, f += 8 * 512) for (int x = 0; x < 60; x++) *o++ = f[x * 8 + 4]; no[k % 3] = frame_no - 1; k++;
+      if (k > 2) { const u16 *a = pic[k % 3], *b = pic[(k + 1) % 3], *d = pic[(k + 2) % 3]; int bad = 0; for (int i = 0; i < 34 * 60; i++) { int ab = 0, bd = 0, ad = 0; for (int q = 0; q < 16; q += q ? 6 : 5) { int m = q == 5 ? 63 : 31, sh = q == 5 ? 1 : 0, A = (a[i] >> q & m) >> sh, B = (b[i] >> q & m) >> sh, C = (d[i] >> q & m) >> sh; if (abs(A - B) > ab) ab = abs(A - B); if (abs(B - C) > bd) bd = abs(B - C); if (abs(A - C) > ad) ad = abs(A - C); } bad += ab > 5 && bd > 5 && ad < 4; }
+        if (bad > 220 && n++ < 60) { u32 at = no[(k + 1) % 3]; say("FLASH picture %u: %d of 2040;", (unsigned)at, bad); int ns = 0; for (u32 i = fl_n > 256 ? fl_n - 256 : 0; i < fl_n; i++) if (fl_ev[i & 255].pic + 4 > at) if (fl_ev[i & 255].what != 'S' || ns++ < 6) say(" %u%c%x/%x", (unsigned)fl_ev[i & 255].pic, (int)fl_ev[i & 255].what, (unsigned)fl_ev[i & 255].data, (unsigned)fl_ev[i & 255].clut); say("\n"); } } }
 #endif
 #ifdef BURST                                                   /* series of 60 pictures that follow each other, in half size, to look for things that come and go: burst<n>.raw */
     { static u32 match, no; static u16 *m; static int k = -1; if (n_draw > 200) match++; if (k < 0 && match % 260 == 150 && n_draw > 200) { void *q = 0; int z; if (sceKernelVolatileMemTryLock(0, &q, &z) >= 0 && q) { m = q; k = 0; say("BURST %u starts at picture %u\n", (unsigned)no, (unsigned)frame_no); } }
