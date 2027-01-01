@@ -97,6 +97,23 @@ static inline int no_piece(u32 ob) { return P8(0x5b7fb0 + D) && !(P32(ob + 20) >
 static inline void put3(u32 a, const float *v) { float *o = &GF(a); o[0] = v[0]; o[1] = v[1]; o[2] = v[2]; }
 static void land_cell(u32 ob) { *(u16 *)(0x805dc8 + D) = *(u16 *)(ob + 18) + S8(0x80ac10) + (S8(0x80ac0f) + S8(0x80ac11) * S8(0x80ac0c)) * S8(0x80ac0d); }
 /* 1e4700: P + V t + A t t / 2, up to the present end of the time */
+/* Nine of ten rays and three of four flights miss the box of the piece: found out before its walls are put in order. With a margin, so that a close case goes the long way. */
+#ifdef COLCHECK
+#define GONE() { piece_grid(&q); return; }                     /* what the original leaves behind */
+#else
+#define GONE() return
+#endif
+static inline int path_misses(const float *p, const float *v, const float *a, float end, const float *lo, const float *hi) {      /* p + v t + a t t, 0 to end: the box around it */
+    for (int k = 0; k < 3; k++) {
+        float x = p[k], y = x + (v[k] + a[k] * end) * end, l = x < y ? x : y, h = x < y ? y : x, e = (hi[k] - lo[k]) * 0.01f + 0.01f, n = -v[k], d = 2 * a[k]; if (d < 0) { d = -d; n = -n; }
+        if (n > 0 && n < d * end) { float z = x + v[k] * 0.5f * (n / d); if (z < l) l = z; if (z > h) h = z; }
+        if (h < lo[k] - e || l > hi[k] + e) return 1;
+    } return 0;
+}
+static inline int ray_misses(const float *p, const float *d, float end, const float *lo, const float *hi, const float *r) {      /* r: when it passes the walls, as the original works it out */
+    float in = 0, out = end; for (int k = 0; k < 3; k++) { if (d[k] == 0) { if (p[k] < lo[k] || p[k] > hi[k]) return 1; continue; } float x = r[k], y = r[3 + k]; if (x > y) { float z = x; x = y; y = z; } if (x > in) in = x; if (y < out) out = y; }
+    return in > out + 0.01f * (fabsf(out) + 1);
+}
 static void flight(u32 ob) {
     if (no_piece(ob) || !(P32(ob + 20) >> 19 & 1)) return;
     u32 b = P32(ob); Piece q; const float *P = &GF(0x987858), *V = &GF(0x987868), *A = &GF(0x989490); float p[3], v[3], a[3], t[14], o[3], hit[3], miss[3], unit = GF(0x806218), end = (float)G32(0x80621c) * unit, step = PF(b + 420) * 0.5f, all = end * 0.49000001f;
@@ -104,7 +121,7 @@ static void flight(u32 ob) {
     u8 bit[14] = {0}; int mask, i = 0;
     if (all < step) { t[0] = end; t[1] = end + end; step = all; mask = 63; }
     else {
-        const float *lo = (float *)(b + 360), *hi = (float *)(b + 348); mask = in_box(b, p);
+        const float *lo = (float *)(b + 360), *hi = (float *)(b + 348); if (path_misses(p, v, a, end, lo, hi)) GONE(); mask = in_box(b, p);
         for (int k = 0; k < 3; k++) { roots(t + 2 * k, p[k] - lo[k], v[k], a[k]); roots(t + 6 + 2 * k, p[k] - hi[k], v[k], a[k]); } t[12] = end; memcpy(bit, (u8 *)(0x5b7fc0 + D), 13);
         for (int k = 1; k < 13; k++) { float x = t[k]; u8 y = bit[k]; int j = k; while (j && as_int(x) < as_int(t[j - 1])) { t[j] = t[j - 1]; bit[j] = bit[j - 1]; j--; } t[j] = x; bit[j] = y; }
     }
@@ -139,7 +156,7 @@ static void straight(u32 ob, const float *d) {
     if (all < step) { t[0] = end; t[1] = end + end; step = all; mask = 63; }
     else {
         const float *lo = (float *)(b + 360), *hi = (float *)(b + 348); mask = in_box(b, p); const u8 *bits = (u8 *)(0x5b7fc0 + D); float r[7];
-        for (int k = 0; k < 3; k++) { r[k] = d[k] == 0 ? -1.0f : -(p[k] - lo[k]) / d[k]; r[3 + k] = d[k] == 0 ? -1.0f : -(p[k] - hi[k]) / d[k]; } r[6] = end;
+        for (int k = 0; k < 3; k++) { r[k] = d[k] == 0 ? -1.0f : -(p[k] - lo[k]) / d[k]; r[3 + k] = d[k] == 0 ? -1.0f : -(p[k] - hi[k]) / d[k]; } r[6] = end; if (ray_misses(p, d, end, lo, hi, r)) GONE();
         int left = 127; for (int n = 0; n < 7; n++) { int m = 0x7fffffff, w = 0; for (int k = 0; k < 7; k++) if (left >> k & 1 && as_int(r[k]) <= m) { m = as_int(r[k]); w = k; } left &= ~(1 << w); t[n] = r[w]; bit[n] = bits[2 * w]; }
     }
     while (i < 7 && t[i] < 0) i++;
