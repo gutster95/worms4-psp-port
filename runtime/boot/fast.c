@@ -1092,3 +1092,106 @@ u32 n_ray(const u32 *from, const u32 *step, u32 a2, u32 a3) {
     u32 r = G32(0x805a34); if (cam) { seen[i].pic = r < 1001 ? 0 : pic_no; if (r >= 1001) memcpy(seen[i].in, in, sizeof in); }
     return r < 1001;
 }
+
+/* ---------- reading objects from files (the start, a map, back to the menu) ---------- */
+/* 4c59a8: the class in the chain above (and with) cls that owns the attribute with this number. Asked once for every attribute of every object, always with the same answers: kept. */
+u32 n_attr_class(u32 cls, u32 id) {
+    static struct { u32 cls, id, res; } known[256]; const u32 end = 0x5b4a90 + D; u32 h = (cls >> 4 ^ cls >> 11 ^ id * 37) & 255; if (known[h].cls == cls && known[h].id == id) return known[h].res;
+    for (u32 k = cls; k != end; k = W32(k, 20)) { s32 n = node_call(k, 0, VT(k, 32)); const u32 *a = (const u32 *)W32(k, 48); for (s32 i = 0; i < n; i++) if (B8(W32(a[i], 0), 6) == id) { known[h].cls = cls; known[h].id = id; return known[h].res = k; } }
+    return 0;
+}
+/* 5a03b0: first entry (64 bytes, 16 bytes of name at +16) with the name of the class of key; the original asks for the name again at every entry */
+u32 n_find_class(u32 at, u32 end, u32 key) {
+    if ((s32)(end - at) < 64) return end; const u32 *g = (const u32 *)W32(node_call(key, 0, VT(key, 24)), 8);
+    if (((u32)g | at) & 3) { for (; at != end; at += 64) if (!memcmp((void *)(at + 16), g, 16)) break; return at; }
+    static u32 seen[256]; u32 *k = seen + ((g[0] ^ g[0] >> 9 ^ g[1] ^ g[3]) & 255);      /* where it was the last time; looked at again, the list may have moved */
+#define SAME(a) (W32(a, 16) == g[0] && W32(a, 20) == g[1] && W32(a, 24) == g[2] && W32(a, 28) == g[3])
+    if (*k >= at && *k < end && !((*k - at) & 63) && SAME(*k)) return *k; for (; at != end; at += 64) if (SAME(at)) { *k = at; break; } return at;
+}
+
+/* 4d65e8: read n bytes of a packed file. Fields of the stream: 24 the archive, 28 where the data begins in it, 32 packed and 36 real size, 40 place, 44 zlib's z_stream, 100 its 32 KB of input.
+   The converter stores the files unpacked, as 5 bytes and then the data in one piece (inflate_all in convert.py): that is read straight to where it belongs. Packed ones go the old way. */
+u32 n_zread(u32 o, u32 to, u32 n, u32 got) {
+    u32 gp; asm volatile("move %0, $gp" : "=r"(gp)); extern u32 hot_addr(u32); const u32 src = W32(o, 24), size = W32(o, 36), packed = W32(o, 32); u32 done = 0;
+    if (W32(o, 64) == size) { if (got) W32(got, 0) = 0; return 0x90000001; }
+#define CALL(off, b, c, d) ({ u32 io[13] = {src, b, c, d}; io[12] = gp; game_call(VT(src, off), io); io[0]; })
+    if (packed == size + 5) {
+        u32 left = size - W32(o, 64); if (n > left) n = left;
+        while (done < n) { u32 at = 0, want = W32(o, 28) + 5 + W32(o, 64), k = 0; CALL(28, 0, 1, (u32)&at); if (at != want && (s32)CALL(28, want, 0, 0) < 0) return 0x80004005; if (CALL(20, to + done, n - done, (u32)&k) || !k) return 0x80004005; done += k; W32(o, 64) += k; }
+    } else {
+        W32(o, 56) = to; W32(o, 60) = n; const u32 inflate = hot_addr(0x51c908);
+        while (W32(o, 64) != size && node_call(o + 44, 1, inflate) != 1 && W32(o, 60)) {
+            u32 used = W32(o, 52), at = 0, k = packed - used; if (used + 0x8000 < packed) k = 0x8000; CALL(28, 0, 1, (u32)&at);
+            if ((at != W32(o, 28) + used && (s32)CALL(28, W32(o, 28) + used, 0, 0) < 0) || CALL(20, o + 100, k, (u32)&k)) { node_call(o + 44, 0, hot_addr(0x51cf78)); return 0x80004005; } W32(o, 44) = o + 100; W32(o, 48) = k; }
+        done = n - W32(o, 60);
+    }
+    if (got) W32(got, 0) = done; W32(o, 40) += done; return 0;
+}
+
+/* 3e8d60: number of the resource with this name; 0 or "failed". The table (1920 places at +24, the next free one if a place is taken) is so full that a name took 25 steps on average and up to 1047,
+   each with a division and two calls. Places found before are remembered by the hash of the name and looked at first; the name itself is compared every time. */
+static inline const char *res_name(u32 e) { u32 fn = VT(e, 68); const u32 *p = (const u32 *)fn; return (const char *)(p[0] == 0x03e00008 && p[1] >> 16 == 0x8c82 ? W32(e, (s16)p[1]) : node_call(e, 0, fn)); }
+static inline int is_named(u32 e, const char *name) { const char *n = res_name(e); return n == name || (*n == *name && !strcmp(n, name)); }
+u32 n_resource(u32 t, const char *name, u16 *out) {
+    enum { PLACES = 1920 }; static u16 front[1024]; u32 a = (u32)name, k = t + 7704 + 8 * ((a + (a >> 8) + (a >> 16) + (a >> 24)) & 255), at; const u32 *e = (const u32 *)(t + 24);
+    if (W32(k, 0) == a && (at = H16(k, 4)) != 0xffff && is_named(e[at], name)) { *out = at; return 0; }
+    u32 h = 0; for (const signed char *c = (const signed char *)name; *c; c++) { h = (h << 4) + *c; u32 g = h & 0xf0000000; if (g) h ^= g >> 24 ^ g; }
+    u16 *f = front + ((h ^ h >> 10 ^ h >> 20) & 1023); at = h % PLACES;
+    if (*f && e[*f - 1] && is_named(e[*f - 1], name)) at = *f - 1;
+    else { u32 i = 0; for (;; i++) { if (i == PLACES || !e[at]) return 0x80004005; if (is_named(e[at], name)) break; if (++at == PLACES) at = 0; } *f = at + 1; }
+    *out = at; W32(k, 0) = a; H16(k, 4) = at; return 0;
+}
+
+/* 4c1990, 4c2238: give a class and all below it a value (by class number: obj+20 and obj+52, how it was set: obj+52 and obj+64). For every class the original walks through the list of all classes
+   (from 0x807938, next +4, parent +20, number +32) to find those right below it. Here once for each call from outside. */
+static struct { u16 first[1024], next[1024], id[1024]; } below; u32 n_class_walks;
+static void find_below(void) {
+    memset(below.first, 0, sizeof below.first); const u32 *table = (const u32 *)G32(0x987708); u32 n = 0; static u16 last[1024]; n_class_walks++;
+    for (u32 k = G32(0x807938); k && n < 1023; k = W32(k, 4)) { u32 up = W32(k, 20), i; if (!up || up == k || table[i = W32(up, 32) & 1023] != up) continue; n++; below.id[n] = W32(k, 32) & 1023; below.next[n] = 0; if (below.first[i]) below.next[last[i]] = n; else below.first[i] = n; last[i] = n; }
+}
+static void class_set(u32 ob, u32 id, u32 val, u32 how) {
+    u32 h = how & 3, was = B8(W32(ob, 52), id); int set, down = h != 1 && h != 3;
+    switch (was & 3) { case 0: set = (was & 0xc0) != 0; if (!set) down = 0; break; case 1: set = (was & 0xc0) != 0; break; default: set = h >= 2; }
+    if (set) { ((u32 *)W32(ob, 20))[id] = val; B8(W32(ob, 52), id) = how; }
+    if (down) for (u32 i = below.first[id]; i; i = below.next[i]) class_set(ob, below.id[i], val, 128);
+}
+static void class_set2(u32 ob, u32 id, u32 val, u32 how);
+#ifdef CLASSCHECK                 /* the original (its calls of itself come back to the C version) and the C version one after the other on the same data */
+static u32 orig[2][4] __attribute__((aligned(64))); static u32 n_class_ok, n_class_bad;
+void class_orig(u32 a, u32 x, u32 y) { int k = a == 0x4c1990 ? 0 : a == 0x4c2238 ? 1 : -1; if (k < 0) return; orig[k][0] = x; orig[k][1] = y; orig[k][2] = 2u << 26 | ((a + 8 + D) >> 2 & 0x3ffffff); orig[k][3] = 0; sceKernelDcacheWritebackAll(); sceKernelIcacheInvalidateAll(); }
+static int class_check(int k, u32 ob, u32 id, u32 val, u32 how) {
+    static int deep; if (deep) return 0; static u8 v0[4096], h0[1024], v1[4096], h1[1024]; u8 *v = (u8 *)W32(ob, k ? 52 : 20), *h = (u8 *)W32(ob, k ? 64 : 52); u32 top = 0; for (u32 c = G32(0x807938); c; c = W32(c, 4)) if ((W32(c, 32) & 1023) > top) top = W32(c, 32) & 1023; top++;
+    u32 gp; asm volatile("move %0, $gp" : "=r"(gp)); memcpy(v0, v, top * 4); memcpy(h0, h, top); find_below(); if (k) class_set2(ob, id, val, how); else class_set(ob, id, val, how); memcpy(v1, v, top * 4); memcpy(h1, h, top); memcpy(v, v0, top * 4); memcpy(h, h0, top);
+    deep = 1; u32 io[13] = {ob, id, val, how}; io[12] = gp; game_call((u32)orig[k], io); deep = 0; if (memcmp(v, v1, top * 4) || memcmp(h, h1, top)) n_class_bad++; else n_class_ok++;
+    if (((n_class_ok + n_class_bad) & 255) == 1) say("CLASSCHECK %u classes: %u equal, %u different, changed by this one: %s\n", (unsigned)top, (unsigned)n_class_ok, (unsigned)n_class_bad, memcmp(h1, h0, top) ? "yes" : "no"); return 1;
+}
+#else
+#define class_check(...) 0
+#endif
+u32 n_class_set(u32 ob, u32 id, u32 val, u32 how) { if (class_check(0, ob, id, val, how)) return 0; find_below(); class_set(ob, id, val, how); return 0; }
+static void class_set2(u32 ob, u32 id, u32 val, u32 how) {
+    u8 *w = (u8 *)W32(ob, 64) + id; if (*w == 1 || (*w == 2 && !how)) return; ((u32 *)W32(ob, 52))[id] = val; *w = how;
+    for (u32 i = below.first[id]; i; i = below.next[i]) if (!B8(W32(ob, 64), below.id[i])) class_set2(ob, below.id[i], val, 0);
+}
+u32 n_class_set2(u32 ob, u32 id, u32 val, u32 how) { if (class_check(1, ob, id, val, how)) return 0; find_below(); class_set2(ob, id, val, how); return 0; }
+
+/* 4e5a00: read n bytes through a buffer: 20 the source, 24 size of the buffer, 28 the buffer, 32 place of its content, 36 how much is in it, 40 place to read at. Nearly all calls want a few bytes that are there.
+   Whole buffers go from the source straight to where they belong. */
+u32 n_bread(u32 o, u32 to, u32 n, u32 got) {
+    u32 at = W32(o, 40) - W32(o, 32), have = W32(o, 36), all = 0; if (at < have && n <= have - at && W32(o, 28)) { memcpy((void *)to, (void *)(W32(o, 28) + at), n); W32(o, 40) += n; if (got) W32(got, 0) = n; return 0; }
+    u32 gp; asm volatile("move %0, $gp" : "=r"(gp)); extern u32 hot_addr(u32); const u32 size = W32(o, 24), src = W32(o, 20); if (got) W32(got, 0) = 0;
+    while (n) {
+        u32 pos = W32(o, 40), base = pos & -size, k = 0;
+        if (pos == base && n >= size && !(W32(o, 28) && W32(o, 32) == base && W32(o, 36))) {
+            u32 is = ~0u; if ((s32)CALL(28, 0, 1, (u32)&is) >= 0 && is == pos) { if ((s32)CALL(20, to, n & -size, (u32)&k) < 0 || k > n) k = 0; }
+            if (k) goto got_it;
+        }
+        if (!(W32(o, 28) && W32(o, 32) == base && W32(o, 36))) { u32 r = node_call(o, base, hot_addr(0x4e5640)); if ((s32)r < 0 && r != 0x90000001) return r; }
+        at = pos - W32(o, 32); k = W32(o, 36) - at; if (n < k) k = n; memcpy((void *)to, (void *)(W32(o, 28) + at), k);
+got_it: to += k; n -= k; W32(o, 40) += k; all += k; if (got) W32(got, 0) = all; if (!k) break;
+#ifdef READLOG
+        { static u32 c, b, last; c++; b += k; if (c - last > 2000) { last = c; say("READLOG %u pieces, %u bytes, buffer %u\n", (unsigned)c, (unsigned)b, (unsigned)size); } }
+#endif
+    }
+    return 0;
+}

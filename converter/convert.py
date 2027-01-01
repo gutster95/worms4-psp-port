@@ -139,13 +139,23 @@ def videos(disc, log, choice, progress=None):
 
 
 # ---------------------------------------------------------------- the data
+class Plain:
+    """Stands for the packer of a zip file: 5 bytes, then the data as it is. Up to 65535 bytes that is a valid deflate stream of one plain block. Above it is not:
+    only the PSP program reads it (n_zread in fast.c knows it by its size, 5 more than unpacked)."""
+    def __init__(self): self.data = b''
+    def compress(self, data): self.data += data; return b''
+    def flush(self): n = min(len(self.data), 65535); return struct.pack('<BHH', 1, n, n ^ 65535) + self.data
+
+
 def inflate_all(data, target, log):
-    """DATA.ZIP again without compression: the PSP then copies instead of unpacking. The game knows no stored entries (it hangs), so they are deflate
-    streams made of plain blocks. Same order, names and dates."""
-    with zipfile.ZipFile(data) as a, zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED, allowZip64=False, compresslevel=0) as b:
+    """DATA.ZIP again without compression: the PSP then reads straight to where the data belongs. Same order, names and dates."""
+    with zipfile.ZipFile(data) as a, open(target, 'wb') as out:
+        directory = []
         for i in a.infolist():
-            n = zipfile.ZipInfo(i.filename, i.date_time); n.create_system = 0; n.external_attr = i.external_attr; n.create_version = n.extract_version = 20
-            b.writestr(n, a.read(i), i.compress_type, 0)
+            p = Plain(); p.compress(a.read(i)); body = p.flush(); name = i.filename.encode('ascii'); d = i.date_time; day = (d[0] - 1980) << 9 | d[1] << 5 | d[2]; time_ = d[3] << 11 | d[4] << 5 | d[5] // 2
+            common = struct.pack('<HHHHHIIIHH', 20, 0, 8, time_, day, i.CRC, len(body), i.file_size, len(name), 0)
+            directory.append(struct.pack('<IH', 0x02014b50, 20) + common + struct.pack('<HHHII', 0, 0, 0, i.external_attr, out.tell()) + name); out.write(struct.pack('<I', 0x04034b50) + common + name + body)
+        at = out.tell(); d = b''.join(directory); out.write(d + struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, len(directory), len(directory), len(d), at, 0))
     log(f'DATA.ZIP {data.stat().st_size >> 20} MB -> {target.stat().st_size >> 20} MB, unpacked')
 
 
@@ -211,7 +221,7 @@ def file_chunks(p):
 
 def pack(disc, log, stored=True, films=None):
     out = WORK / 'data'; out.mkdir(parents=True, exist_ok=True); target, done = out / 'disc.iso', out / 'key.txt'
-    films = films or {}; key = f'4 {stored} {sorted((n, p.name) for n, p in films.items())} ' + hashlib.sha256(repr(sorted(disc.files.items())).encode() + disc.sectors(disc.files['DATA.ZIP'][0], 65536)).hexdigest()
+    films = films or {}; key = f'5 {stored} {sorted((n, p.name) for n, p in films.items())} ' + hashlib.sha256(repr(sorted(disc.files.items())).encode() + disc.sectors(disc.files['DATA.ZIP'][0], 65536)).hexdigest()
     if done.exists() and done.read_text() == key and target.exists(): log('already packed'); return target
     done.unlink(missing_ok=True); names = [n for n in disc.files if wanted(n)]; files = {}; temp = [out / 'DATA.org', out / 'DATA.new']
     try:

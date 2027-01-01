@@ -49,6 +49,7 @@ static void run(Frame *f, Ctx *c, u32 pc) {
             case 13: snprintf(why, 160, "break at %08x", pc); failed = 1; break; case 15: break;
             case 16: d = RD, v = f->hi; break; case 17: f->hi = s; break; case 18: d = RD, v = f->lo; break; case 19: f->lo = s; break;
             case 24: { s64 x = (s64)(s32)s * (s32)t; f->lo = x; f->hi = x >> 32; } break; case 25: { u64 x = (u64)s * t; f->lo = x; f->hi = x >> 32; } break;
+            case 28: { u64 x = ((u64)f->hi << 32 | f->lo) + (u64)((s64)(s32)s * (s32)t); f->lo = x; f->hi = x >> 32; } break; case 29: { u64 x = ((u64)f->hi << 32 | f->lo) + (u64)s * t; f->lo = x; f->hi = x >> 32; } break;      /* Allegrex madd, maddu */
             case 26: if (t && !(s == 0x80000000u && t == ~0u)) f->lo = (s32)s / (s32)t, f->hi = (s32)s % (s32)t; else f->lo = t ? s : (s32)s < 0 ? 1 : -1, f->hi = t ? 0 : s; break;
             case 27: if (t) f->lo = s / t, f->hi = s % t; else f->lo = -1, f->hi = s; break;
             case 32: case 33: d = RD, v = s + t; break; case 34: case 35: d = RD, v = s - t; break; case 36: d = RD, v = s & t; break; case 37: d = RD, v = s | t; break;

@@ -366,3 +366,20 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * The table of resting parts (128 KB) moved from the program to the graphics memory: with the new code the program was too large to start ("no memory 800200d9").
 * Camera: until now the PSP version had no right stick, L2, R2, L3, R3, so the camera could not be turned at all. L is a shift for them now. Tried on the PSP with scripted buttons: turning, view from above with moving,
   distance, behind the worm.
+
+## Start, loading and leaving (1 January, PSP over USB, 444 MHz)
+
+| longest picture | before | now |
+|---|---|---|
+| start of the game | 8.3 s | 4.2 to 4.6 s |
+| map of the menu's demo | 6.5 s | 5.5 s |
+| StormTheCastle / ReSubmission | 6.2 / - s | 4.9 / 4.4 s |
+| leaving a match | 3.4 s | 1.9 s |
+
+* Found with samples of the pauses. `build/host/disc` held the packed DATA.ZIP beside the image and the test runs read that; now they use the converter's image like a player.
+* Questions asked again and again, now answered once: the class that owns an attribute (4c59a8), a class by its name (5a03b0), a resource by its name (3e8d60: 15,771 searches took 399,347 steps, at most 1047 for one),
+  the classes below a class (4c1990, 4c2238: each time a walk through the list of all classes; 0.9 s of the start). The last two against the original in PPSSPP (`-DCLASSCHECK`): 1281 calls equal.
+* Files: the converter puts each file of DATA.ZIP down as 5 bytes and then the data in one piece. `n_zread` reads that straight to where it belongs: no zlib, two copies less, one read instead of two or three
+  (`d_read`), whole buffers past the buffer (`n_bread`). All 2576 files compared with the disc: equal. Packed data still works, the old way.
+* `madd` with three registers went to the C helper (300,000 calls for a map in 1972bc, 267980, 266bb0): now `madd` and `mflo`. `diffcmp.sh`: 929 functions, none worse. `-DEMUHIST` lists the places that ask the helper.
+* The loading screen showed 10 pictures a second because it waited for 6 vblanks between two; now 30, price 0.1 to 0.2 s.

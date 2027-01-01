@@ -24,9 +24,13 @@ static u32 h_bind(Frame *f, Ctx *c) {                         /* sceSifBindRpc(c
 /* CD/DVD: the sectors come from files of the user's disc */
 static struct { const char *name; u32 lbn, size; } disc[] = { {"DATA.ZIP", 678355, 114437033}, {"DEFAULT.CFG", 734233, 17}, {"LOCAL.CFG", 734234, 67}, {"SYSTEM.CNF", 737839, 56} };
 #define ND (int)(sizeof disc / sizeof *disc)
+static SceUID image_fd;
+static int iso_bytes(SceUID f, u32 at, u32 n, char *to) {     /* several threads read: place and read belong together */
+    static SceUID one; if (!one) one = sceKernelCreateSema("image", 0, 1, 1, 0); image_fd = f; sceKernelWaitSema(one, 1, 0); sceIoLseek32(f, at, PSP_SEEK_SET); int r = sceIoRead(f, to, n); sceKernelSignalSema(one, 1); return r;
+}
 static int read_sectors(u32 lbn, u32 n, char *to) {
     static SceUID iso; if (!iso) iso = sceIoOpen("disc/disc.iso", PSP_O_RDONLY, 0);        /* the small image of the converter, or the whole disc */
-    if (iso > 0) { sceIoLseek32(iso, lbn * 2048, PSP_SEEK_SET); return sceIoRead(iso, to, n * 2048); }
+    if (iso > 0) return iso_bytes(iso, lbn * 2048, n * 2048, to);
     for (int i = 0; i < ND; i++) { u32 cnt = (disc[i].size + 2047) / 2048; if (lbn < disc[i].lbn || lbn >= disc[i].lbn + cnt) continue;
         static SceUID fd[ND]; char p[64]; if (!fd[i]) { snprintf(p, sizeof p, "disc/%s", disc[i].name); fd[i] = sceIoOpen(p, PSP_O_RDONLY, 0); } if (fd[i] < 0) return -1;
         memset(to, 0, n * 2048); sceIoLseek32(fd[i], (lbn - disc[i].lbn) * 2048, PSP_SEEK_SET); return sceIoRead(fd[i], to, n * 2048); }
@@ -70,6 +74,7 @@ static int d_tell(int h) { return h < 1 || h > 32 ? -1 : (int)dfile[h - 1].pos; 
 static int d_read(int h, int n, char *to) {
     DFile *f = &dfile[h - 1]; if (h < 1 || h > 32) return -1; if (n > (int)(f->size - f->pos)) n = f->size - f->pos; if (n <= 0) return 0;
     if (f->fd >= 0) { sceIoLseek32(f->fd, f->pos, PSP_SEEK_SET); n = sceIoRead(f->fd, to, n); f->pos += n; return n; }
+    if (n >= 4096 && image_fd > 0) { int r = iso_bytes(image_fd, f->lbn * 2048 + f->pos, n, to); if (r > 0) f->pos += r; return r; }
     int left = n;
     while (left > 0) { u32 o = f->pos & 2047, l = f->lbn + f->pos / 2048; int k; if (o || left < 2048) { k = 2048 - o; if (k > left) k = left; if (read_part(l, o, k, to) < 0) return -1; } else { k = left & ~2047; if (read_sectors(l, k / 2048, to) < 0) return -1; }
         to += k; left -= k; f->pos += k; }
@@ -202,9 +207,9 @@ void dbl_test(void) {
 static const struct { u32 a; void *to; } direct[] = { DOUBLES {0x55a570, n_strcmp}, {0x55b6b8, n_strncmp}, {0x55a6d4, n_strcpy}, {0x5584e0, n_memcmp}, {0x558400, n_memchr}, {0x558574, n_memcpy}, {0x558624, n_memmove}, {0x558728, n_memset},
     {0x47c758, sal_deliver}, {0x4bf5f0, d_open}, {0x4bf678, d_close}, {0x4beaa8, d_read}, {0x4bf6f0, d_seek}, {0x4bf7f0, d_tell} };   /* the sound library's file access */
 /* fast.c, entered like the C library; "slow.txt" can leave them out */
-extern void n_node(void), n_land(void), n_corners(void), n_corners_box(void), n_shade_land(void), n_places(void), n_craters(void), n_surface(void), n_cell_points(void), n_cell_normals(void), n_cells(void), n_strip_count(void), n_strip_write(void), n_tri(void), n_tri2(void), n_tris(void), n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_figure(void), n_balls(void), n_view(void), n_schedule(void), n_plan(void), n_wait(void), n_search(u32, u32), n_sema_signal(u32), n_sema_wait(u32), n_sema_poll(u32), n_camera(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void);
+extern void n_node(void), n_land(void), n_corners(void), n_corners_box(void), n_shade_land(void), n_places(void), n_craters(void), n_surface(void), n_cell_points(void), n_cell_normals(void), n_cells(void), n_strip_count(void), n_strip_write(void), n_tri(void), n_tri2(void), n_tris(void), n_ray(void), n_mapat(void), n_sphere(void), n_union(void), n_mul33(void), n_visible(void), n_group(void), n_figure(void), n_balls(void), n_view(void), n_schedule(void), n_plan(void), n_wait(void), n_search(u32, u32), n_sema_signal(u32), n_sema_wait(u32), n_sema_poll(u32), n_camera(void), n_culled(void), n_matrix(void), n_switches(void), n_bounds(void), n_height(void), n_parabola(void), n_shape(void), n_bshape(void), n_bone(void), n_pose(void), n_pose3(void), n_inner(void), n_collect(void), n_lights(void), n_light(void), n_direct(void), n_enqueue(void), n_attr_class(void), n_find_class(void), n_zread(void), n_resource(void), n_class_set(void), n_class_set2(void), n_bread(void);
 static const struct { u32 a; void *to; } quick[] = { {0x4343c8, n_node}, {0x1df4f0, n_ray}, {0x473dd0, n_mapat}, {0x4ce820, n_sphere}, {0x4ce980, n_union}, {0x4cf920, n_mul33}, {0x433530, n_visible}, {0x42caf8, n_group}, {0x434108, n_culled}, {0x434690, n_matrix}, {0x434248, n_switches}, {0x42d850, n_bounds}, {0x1c6230, n_height}, {0x1c6800, n_parabola}, {0x3cabc0, n_shape},
-    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x1ebd30, n_land}, {0x1e2cf0, n_corners}, {0x1e2ed8, n_corners_box}, {0x1c8c60, n_shade_land}, {0x11aee8, n_places}, {0x1eb9a0, n_craters}, {0x1a18e8, n_surface}, {0x19a738, n_cell_points}, {0x1a0550, n_cell_normals}, {0x1a0d08, n_cells}, {0x2649e8, n_strip_count}, {0x264520, n_strip_write}, {0x265238, n_tri}, {0x265408, n_tri2}, {0x264ee0, n_tris}, {0x3cbeb0, n_direct}, {0x3f0430, n_figure}, {0x58c3f0, n_schedule}, {0x436ba0, n_view}, {0x42e180, n_balls}, {0x53a6c0, n_sema_signal}, {0x53a6d0, n_sema_signal}, {0x53a6e0, n_sema_wait}, {0x53a6f0, n_sema_poll}, {0x53a700, n_sema_poll}, {0x3d0db8, n_wait}, {0x108380, n_plan}, {0x101fe8, n_search}, {0x2d36d8, n_camera} };   /* 0x145110 has to stay in place for n_camera */
+    {0x42d9f8, n_bshape}, {0x42dba8, n_bone}, {0x42ceb8, n_pose}, {0x42c458, n_pose3}, {0x436f10, n_inner}, {0x434750, n_collect}, {0x3cba10, n_lights}, {0x3cd238, n_light}, {0x436f58, n_enqueue}, {0x1ebd30, n_land}, {0x1e2cf0, n_corners}, {0x1e2ed8, n_corners_box}, {0x1c8c60, n_shade_land}, {0x11aee8, n_places}, {0x1eb9a0, n_craters}, {0x1a18e8, n_surface}, {0x19a738, n_cell_points}, {0x1a0550, n_cell_normals}, {0x1a0d08, n_cells}, {0x2649e8, n_strip_count}, {0x264520, n_strip_write}, {0x265238, n_tri}, {0x265408, n_tri2}, {0x264ee0, n_tris}, {0x3cbeb0, n_direct}, {0x3f0430, n_figure}, {0x58c3f0, n_schedule}, {0x436ba0, n_view}, {0x42e180, n_balls}, {0x53a6c0, n_sema_signal}, {0x53a6d0, n_sema_signal}, {0x53a6e0, n_sema_wait}, {0x53a6f0, n_sema_poll}, {0x53a700, n_sema_poll}, {0x3d0db8, n_wait}, {0x108380, n_plan}, {0x101fe8, n_search}, {0x2d36d8, n_camera}, {0x4c59a8, n_attr_class}, {0x5a03b0, n_find_class}, {0x4d65e8, n_zread}, {0x3e8d60, n_resource}, {0x4c1990, n_class_set}, {0x4c2238, n_class_set2}, {0x4e5a00, n_bread} };   /* 0x145110 has to stay in place for n_camera */
 /* Observers: run before the original function, which then continues normally (its first two instructions must not branch). */
 static void o_alloc(Frame *f, Ctx *c) {                        /* 4f4080: allocate(size, alignment, ...) */
     if (f->r[5] > 0x10000 || f->r[4] > 0x1000000) { say("strange allocation: size %x alignment %x\n", (unsigned)f->r[4], (unsigned)f->r[5]); backtrace(f->r[29], f->r[31]); report_hang(); finish(); }
@@ -374,7 +379,11 @@ void hooks_install(void) {
     char left[256] = {0}; SceUID slow = sceIoOpen("slow.txt", PSP_O_RDONLY, 0); if (slow >= 0) { sceIoRead(slow, left, sizeof left - 1); sceIoClose(slow); }    /* empty: all of fast[], else the addresses to leave out */
     for (unsigned i = 0; i < sizeof quick / sizeof *quick && !(slow >= 0 && !left[0]); i++) { char h[12]; snprintf(h, sizeof h, "%x", (unsigned)quick[i].a); if (strstr(left, h) || strstr(left, "quick")) { say("left out: %s\n", h); continue; }
         if (quick[i].a == 0x2d36d8) { extern int camera_step(void); if (!camera_step()) { say("camera: other code than expected, left as it is\n"); continue; } }
-        u32 *t = (u32 *)(quick[i].a + D); t[0] = 2u << 26 | ((u32)quick[i].to >> 2 & 0x3ffffff); t[1] = 0; }
+        u32 *t = (u32 *)(quick[i].a + D); 
+#ifdef CLASSCHECK
+        { extern void class_orig(u32, u32, u32); class_orig(quick[i].a, t[0], t[1]); }
+#endif
+        t[0] = 2u << 26 | ((u32)quick[i].to >> 2 & 0x3ffffff); t[1] = 0; }
     if (!(slow >= 0 && !left[0]) && !strstr(left, "1f0f90")) { extern void n_shade(void); extern u32 shade_old[2]; u32 *t = (u32 *)(0x01f0f90 + D); shade_old[0] = t[0]; shade_old[1] = t[1]; t[0] = 2u << 26 | ((u32)n_shade >> 2 & 0x3ffffff); t[1] = 0; }
     {   /* the memory card library: save.c (addresses with a leading 0: these functions are not moved, see relayout.py) */
         extern void mc_slots(void), mc_info(void), mc_open(void), mc_mkdir(void), mc_close(void), mc_seek(void), mc_read(void), mc_write(void), mc_flush(void), mc_format(void), mc_sync(void);

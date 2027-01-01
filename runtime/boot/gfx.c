@@ -969,6 +969,9 @@ void gx_end(Frame *f, Ctx *c) {
 #ifdef DRAWLOG
     draw_log_end();
 #endif
+#ifdef EMUHIST
+    { extern u32 emu_hist[4096][2]; static u32 was; u32 t = sceKernelGetSystemTimeLow(); if (n_draw > 15 && t - was > 1500000) { say("EMUHIST after %u ms:", (unsigned)(t - was) / 1000); for (int i = 0; i < 60; i++) { int m = 0; for (int j = 1; j < 4096; j++) if (emu_hist[j][1] > emu_hist[m][1]) m = j; if (!emu_hist[m][1]) break; say(" %x:%u", (unsigned)emu_hist[m][0], (unsigned)emu_hist[m][1]); emu_hist[m][1] = 0; } say("\n"); } if (n_draw > 15) { for (int j = 0; j < 4096; j++) emu_hist[j][1] = 0; was = t; } }
+#endif
     if (n_draw) { extern void trace_picture(u32); trace_picture(n_draw); }
     { static u32 last; u32 full = n_full += n_draw != 0; if (last != full && full % 60 == 0 && full >= 480 && full <= 1140) { last = full; shot(full / 60 - 7); } }
 #ifdef BURST
@@ -987,9 +990,9 @@ void gx_end(Frame *f, Ctx *c) {
     /* far enough ahead? While loading a second thread draws too: everyone waits for his own picture, otherwise the more important one takes every free place */
     if (ahead > 0) { u32 w = sceKernelGetSystemTimeLow(); while ((s32)(mine - shown) > ahead + 1) sceDisplayWaitVblankStart(); gate_us = sceKernelGetSystemTimeLow() - w; }
     {   /* The loading screen (thread 3d25b8, more important than the one that loads) has four pictures and goes on to the next after drawing each of them four times.
-           Three of the four are left out: its counter goes on by three and it waits as long as they would have taken, or until loading is over. */
+           Every other one is left out: 30 a second are shown and the picture changes 15 times a second (12.5 on the PS2). */
         extern int kernel_in_main(void); volatile u32 *load = (u32 *)(0x6f7180 + 0x08800000);
-        if (ahead > 0 && load[7] && !kernel_in_main()) { load[6] += 3; for (int i = 0; i < 6 && load[7]; i++) sceDisplayWaitVblankStart(); } }
+        if (ahead > 0 && load[7] && !kernel_in_main()) { load[6] += 1; for (int i = 0; i < 2 && load[7]; i++) sceDisplayWaitVblankStart(); } }
     t_frame = sceKernelGetSystemTimeLow();
 }
 u32 gx_pictures(void) { return n_full; }

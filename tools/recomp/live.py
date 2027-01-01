@@ -146,7 +146,7 @@ def simple(i):
     if br[i] or z is None or 29 in z[1] or 26 in z[0] or 26 in z[1]: return False
     if kd is None: return True
     if kd == 'mem': return i in pair_of or i in second or o in (0x37, 0x3f) and w >> 16 & 31 != 26
-    return kd in ('move', 'sdef', 'mult3') or kd == 'gen' and o in (0x1e, 0x1f)
+    return kd in ('move', 'sdef', 'mult3', 'madd3') or kd == 'gen' and o in (0x1e, 0x1f)
 def copy_piece(seq, lo_, hi_):
     named = {0, 26, 27, 28, 29, 31}
     for i in seq: z = low(i); named |= z[0] | z[1] | uses(W[i])
@@ -190,8 +190,8 @@ def copy_piece(seq, lo_, hi_):
     for i in seq:
         w = W[i]; o, b, r, off = w >> 26, w >> 21 & 31, w >> 16 & 31, sx(w); kd = slow.get(i); d = low(i)[1] - {0}
         if i in second: pass
-        elif kd in (None, 'mult3', 'sdef'):
-            c.extend([w & ~0xf800, (w >> 11 & 31) << 11 | 18] if kd == 'mult3' else [native[i]])
+        elif kd in (None, 'mult3', 'madd3', 'sdef'):
+            c.extend([w & ~0xf800, (w >> 11 & 31) << 11 | 18] if kd == 'mult3' else [w & 0x3ff0000 | 0x1c | w & 1, (w >> 11 & 31) << 11 | 18] if kd == 'madd3' else [native[i]])
             for q in d: drop(q, 1)
             if kd == 'sdef':
                 for q in d:

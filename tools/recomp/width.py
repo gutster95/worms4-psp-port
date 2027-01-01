@@ -36,6 +36,7 @@ def info(w):
     if o == 0x27: return (), rt, 'W'
     if o in (0x37, 0x1a, 0x1b, 0x1e): return ((rt,) if o in (0x1a, 0x1b) else ()), rt, 'W'
     if o in (0x3f, 0x2c, 0x2d, 0x1f): return (rt,), 0, None
+    if o == 0x1c and f in (0, 1): return (), rd, 'S'
     if o == 0x1c: return (rs, rt), rd, 'W'
     if o in (0x10, 0x11) and rs in (0, 2): return (), rt, 'S'
     if o == 0x12 and rs in (1, 2): return (), rt, 'W'

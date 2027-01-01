@@ -48,6 +48,7 @@ def tr(w, a):
             return w if f in (0,1,2,3,5,6,7,48,50,52,54) else 'fpu%d' % f
         return 'fpu?'
     if o in (0x12, 0x36, 0x3e): return 'vu0'
+    if o == 0x1c and f in (0, 1): return 'madd3' if rd else w & 0x3ff0000 | 0x1c | f      # madd(u) rd, rs, rt: the same on the PSP, but without rd
     if o == 0x1c: return 'mmi'
     if o in (0x1e, 0x1f, 0x37, 0x3f):
         n = 0x23 if o in (0x1e, 0x37) else 0x2b

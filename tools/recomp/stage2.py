@@ -40,7 +40,7 @@ for i, w in enumerate(W):                      # 1. which instructions are slow,
     if o in BIG and rs == 29 and (owner[i], rt, w & 0xffff) in x.saves and rt not in widecs.get(owner[i], ()):
         native[i] = (0x23 if o in (0x37, 0x1e) else 0x2b) << 26 | w & 0x3ffffff; continue
     if o in BIG: slow[i] = 'mem' if o in (0x37, 0x3f) else 'gen'; continue
-    if kd: slow[i] = {'ldl/sdl': 'mem', 'mult3': 'mult3', 'fpu22': 'rsqrt'}.get(kd, 'gen'); continue
+    if kd: slow[i] = {'ldl/sdl': 'mem', 'mult3': 'mult3', 'madd3': 'madd3', 'fpu22': 'rsqrt'}.get(kd, 'gen'); continue
     if owner[i] in x.res:
         r, d, kk = info(w)
         if isinstance(kk, tuple) and kk[0] == 'copy' and state(i, kk[1]) > 1: slow[i] = 'move'
@@ -89,6 +89,8 @@ def ops(seq):
         if kd == 'sdef': c.append(native[i]); c += sync([info(w)[1]]); p += 1; continue
         if kd == 'mult3':
             c += [w & ~0xf800, (w >> 11 & 31) << 11 | 18]; p += 1; continue
+        if kd == 'madd3':
+            c += [w & 0x3ff0000 | 0x1c | w & 1, (w >> 11 & 31) << 11 | 18]; p += 1; continue
         if kd == 'rsqrt':
             fd, fs, ft = w >> 6 & 31, w >> 11 & 31, w >> 16 & 31; t = fd
             if fd == fs: slow[i] = 'gen'; continue

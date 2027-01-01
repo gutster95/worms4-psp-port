@@ -180,11 +180,17 @@ u32 *emu_prof;                                      /* optional: calls per place
 #ifdef EMUHIST          /* calls per place in one picture, logged for the long ones (hooks.c) */
 u32 emu_place[256], emu_from[256], emu_calls[256];
 #endif
+#ifdef EMUHIST          /* how often each place asks; told after every long pause (gfx.c) */
+u32 emu_hist[4096][2];
+#endif
 const u32 *emu_run(Frame *f, const u32 *p, Ctx *c) {
 #ifdef EMUHIST
     { u32 a = p[3], h = (a >> 2 ^ a >> 9) & 255; for (int i = 0; i < 8 && emu_calls[h] && emu_place[h] != a; i++) h = h + 1 & 255; emu_place[h] = a; emu_from[h] = f->r[31]; emu_calls[h]++; }
 #endif
     if (emu_watch && *emu_watch != emu_watched) { emu_watched = *emu_watch; emu_watch_hit(p[3], f->r[31], emu_last[(emu_n - 1) & 31]); }
+#ifdef EMUHIST
+    { u32 h = (p[3] >> 2) * 2654435761u >> 20; while (emu_hist[h][0] && emu_hist[h][0] != p[3]) h = (h + 1) & 4095; emu_hist[h][0] = p[3]; emu_hist[h][1]++; }
+#endif
     emu_last[emu_n & 31] = p[3]; emu_ra[emu_n++ & 31] = f->r[31];
     if (emu_prof && p[3] - 0x100000 < 0x48c000) emu_prof[(p[3] - 0x100000) >> 2]++;
     u32 n = *p++; for (; n; n--, p += 3) if (!one(p[0], p[1], p[2], f, c)) emu_unknown(p[0], p[2]);
