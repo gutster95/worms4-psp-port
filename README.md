@@ -6,7 +6,8 @@ A static recompiler that makes a native PSP program of the European PS2 version 
 **This repository and its downloads contain no game code and no game data.** You need your own disc of the PAL version. The converter makes the PSP folder from it on your computer.
 
 ## What you need
-* A PSP-2000, PSP-3000 or PSP Go with custom firmware. Tested on a PSP-3000 with ARK-5. The PSP-1000 cannot run it: it has 32 MB of memory and the game needs about 55 MB.
+* A PSP-2000, PSP-3000 or PSP Go with the custom firmware ARK. Tested only on a PSP-3000 with ARK-5; whether it starts on other firmware is not known, the game uses a function of ARK to get enough memory. If the game says there is not enough memory, set "Use Extra Memory" in the settings of ARK to Auto or Forced and switch plugins off for games.
+* The PSP-1000 cannot run it: it has 32 MB of memory and the game needs about 55 MB.
 * Up to 0.9 GB on the memory stick (0.6 GB with the videos in one language).
 * An image (.iso or .bin) of your own PAL disc.
 * A computer with Windows, macOS or Linux and Python 3.9 or newer. Tested on Windows.
@@ -55,7 +56,7 @@ X, circle or START skips a video.
 ## Files next to EBOOT.PBP
 All optional, none is needed to play.
 * `fps.txt` (empty): shows the pictures per second at the top right.
-* `clock.txt` with a number such as `333`: another clock than 444 MHz, for the battery or if the PSP is not stable. Switch the PSP off completely once after changing it.
+* `clock.txt` with a number from `333` to `444`: the clock in MHz, 444 without the file. Use `333` to save battery or if the PSP is not stable. After lowering it, switch the PSP off completely once. Needs ARK-5.
 * `log.txt` (empty): writes `results.txt`. Please attach that file when you report an error, and take the `log.txt` away afterwards.
 
 ## Building from the repository
