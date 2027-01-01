@@ -401,9 +401,11 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * First round from the stick: 14 to 19 fps for long stretches (RiverBoatHarbour). The reason was the log switched on for the diagnosis: each picture over the limit wrote a line, closing the file for each, which made
   the next picture late as well (about 300 such lines). Quiet stretches of the same round: 28 to 30 fps. Now only the first 250 lines are closed one by one, the rest is collected and written every 2 s by a thread of low priority.
 * Second round, with the cheap log (ThisGameDoesDragon, two matches): 28 to 32 pictures in every second of play, 20 to 33 ms of work.
-* The mark of the second start is a file now: the second argument never showed up in the PSP's log, and without a mark a PSP with too little memory would restart for ever. Not yet seen in a log of the PSP.
+* The mark of the second start is a file now: the second argument never showed up in the PSP's log, and without a mark a PSP with too little memory would restart for ever. The next logs of the PSP show a first start with enough memory
+  (55.9 MB), so the second start with this mark has not been seen there yet.
 * `real_mhz` measures the clock with a loop of known length, because ARK reports only what it was asked for. Its first version (3 instructions a round) said 263 at 444: the branch costs more than one cycle there. Now
-  512 instructions in a row; PPSSPP says 332 at 333. The value on the PSP is still open.
+  512 instructions in a row; PPSSPP says 332 at 333. On the PSP, game started from the
+  menu: 437 to 438 MHz in all measurements, ARK reports 453. So the 444 are in effect.
 * Checked by the user on the PSP: videos with sound, savegame in the PSP's menu, controls.
 * The PSP's keyboard for text fields is out again (`osk.c`): the user prefers the game's own. Tested in PPSSPP: a worm renamed with it. Its "L1" (capslock) is L + right in our layout.
 * The savegame has a background picture now, the one of the program (`background` in save.c). PPSSPP: written with the save, identical to the converter's picture, the save loads again. `-DSAVETEST` saves right after
