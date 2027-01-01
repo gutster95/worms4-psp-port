@@ -27,7 +27,7 @@ Not done: 16:9, the second texture layer. A PSP-1000 has too little memory; at 3
 | START | pause |
 
 ## Making the PSP folder
-1. Needed: Python 3 (with Pillow for the menu pictures) and the [pspdev](https://github.com/pspdev/pspdev) toolchain in `/opt/pspdev`,
+1. Needed: Python 3 and the [pspdev](https://github.com/pspdev/pspdev) toolchain in `/opt/pspdev`,
    on Windows inside WSL (name of the distribution in `W4_WSL`, default `GT2PSPDev`).
 2. Start `convert.bat` (Windows) or `sh convert.sh`: a page opens in the browser. Choose the image of the disc, and the memory stick if it should be copied there.
    Without the page: `python converter/convert.py <image.iso> [--install <memory stick>]`.
@@ -38,8 +38,8 @@ Not done: 16:9, the second texture layer. A PSP-1000 has too little memory; at 3
 Videos: X, O or START skips one. `--videos german` (or the choice on the page) takes one language only, `none` leaves them out. ffmpeg is needed for them; if there is none, the converter
 fetches the Python package `imageio-ffmpeg` into its work folder.
 
-Menu pictures: `ICON0.PNG` (144 x 80) and `PIC1.PNG` (480 x 272) in `converter/pictures`; without them the converter fetches the title screen and the box
-front from the LaunchBox Games Database. For a report of an error put an empty `log.txt` next to `EBOOT.PBP`: the log is then in `results.txt`.
+Menu pictures: `ICON0.PNG` (144 x 80) and `PIC1.PNG` (480 x 272) in `converter/pictures` come with the converter (title screen and box
+front, from the LaunchBox Games Database; the rights are with their owners). Replace them to have your own. For a report of an error put an empty `log.txt` next to `EBOOT.PBP`: the log is then in `results.txt`.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DEVLOG.md](docs/DEVLOG.md).
 

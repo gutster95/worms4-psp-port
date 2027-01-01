@@ -30,7 +30,9 @@ __pycache__/
 *.pyc
 
 /input/
-/converter/pictures/
+# the two menu pictures of the converter are shipped (the user's decision)
+!/converter/pictures/*.PNG
+!/converter/pictures/*.png
 *.mpg
 *.MPG
 *.pss

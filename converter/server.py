@@ -56,7 +56,7 @@ def pick(kind):
     return r.stdout.decode('utf8')
 
 
-def work(iso, install, fetch, stored, films):
+def work(iso, install, stored, films):
     t = time.time()
     def log(s):
         with lock: job['lines'] = (job['lines'] + str(s).splitlines())[-400:]
@@ -66,7 +66,7 @@ def work(iso, install, fetch, stored, films):
     def part(x):
         with lock: job['part'] = x
     try:
-        folder = c.convert(iso, None, install or None, log, step, part, fetch, stored, films)
+        folder = c.convert(iso, None, install or None, log, step, part, stored, films)
         with lock: job.update(done=True, folder=str(folder))
     except c.Problem as e:
         with lock: job['error'] = str(e)
@@ -92,7 +92,7 @@ def api(what, q):
         with lock:
             if job['running']: raise c.Problem('A conversion is running already.')
             job.update(running=True, step=0, part=0, lines=[], error='', folder='', done=False, install=bool(stick), seconds=0)
-        remember(iso=iso, stick=stick); threading.Thread(target=work, args=(iso, stick, bool(q.get('pictures', True)), bool(q.get('stored', True)), films), daemon=True).start(); return {}
+        remember(iso=iso, stick=stick); threading.Thread(target=work, args=(iso, stick, bool(q.get('stored', True)), films), daemon=True).start(); return {}
     raise c.Problem('unknown request')
 
 

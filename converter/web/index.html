@@ -34,7 +34,6 @@ summary{cursor:pointer;font-weight:bold}[hidden]{display:none!important}
 <section><h2>Your PSP</h2><label class="f" for="stick">Memory stick, if it should be copied there (USB connection on)</label>
 <div class="row"><input type="text" id="stick" spellcheck="false" autocomplete="off" placeholder="empty: only make the folder"><button id="find">Find PSP</button><button id="pickstick">Choose...</button></div><p class="note" id="sticknote" role="status"></p>
 <label class="opt">Videos: <select id="videos"><option value="all">all languages (0.3 GB)</option><option>english</option><option>french</option><option>german</option><option>italian</option><option>spanish</option><option value="none">none</option></select> (needs ffmpeg, fetched if missing)</label>
-<label class="opt"><input type="checkbox" id="pictures" checked> Fetch the menu pictures from the LaunchBox Games Database (your own in converter/pictures come first)</label>
 <label class="opt"><input type="checkbox" id="stored" checked> Unpack the game data for shorter loading (0.5 GB instead of 0.3 GB)</label></section>
 <button class="go" id="go" disabled>Convert</button>
 <section id="prog" hidden style="margin-top:24px"><h2 id="head" role="status">Working</h2><ol id="steps"></ol><p class="note" id="result"></p><details id="det"><summary>Log</summary><pre id="log"></pre></details></section>
@@ -47,10 +46,10 @@ let wait;$('iso').oninput=()=>{clearTimeout(wait);good=false;ready();wait=setTim
 $('pickdisc').onclick=async()=>{const r=await call('pick',{kind:'disc'});if(r.problem)return note($('isonote'),r.problem,'bad');if(r.path){$('iso').value=r.path;check()}};
 $('pickstick').onclick=async()=>{const r=await call('pick',{kind:'stick'});if(r.problem)return note($('sticknote'),r.problem,'bad');if(r.path)$('stick').value=r.path};
 $('find').onclick=async()=>{const r=await call('sticks');if(r.sticks.length){$('stick').value=r.sticks[0];note($('sticknote'),'Found: '+r.sticks.join(', '),'ok')}else note($('sticknote'),'No drive with a PSP folder. Is the USB connection on the PSP switched on?','bad')};
-$('go').onclick=async()=>{busy=true;ready();const r=await call('convert',{iso:$('iso').value,stick:$('stick').value,videos:$('videos').value,pictures:$('pictures').checked,stored:$('stored').checked});if(r.problem){busy=false;ready();return note($('sticknote'),r.problem,'bad')}note($('sticknote'),'');watch()};
+$('go').onclick=async()=>{busy=true;ready();const r=await call('convert',{iso:$('iso').value,stick:$('stick').value,videos:$('videos').value,stored:$('stored').checked});if(r.problem){busy=false;ready();return note($('sticknote'),r.problem,'bad')}note($('sticknote'),'');watch()};
 async function watch(){let s;try{s=await call('state')}catch(e){$('head').textContent='The converter was closed';busy=false;return ready()}
- busy=s.running;ready();if(s.step<0)return;$('prog').hidden=false;const shown=steps.filter((_,i)=>i<7||s.install);
- $('steps').replaceChildren(...shown.map((t,i)=>{const l=document.createElement('li');l.textContent=t+((i===7||i===3)&&i===s.step&&s.running&&s.part?' '+Math.round(s.part*100)+' %':'');l.className=s.done||i<s.step?'done':i===s.step?(s.error?'fail':'now'):'';return l}));
+ busy=s.running;ready();if(s.step<0)return;$('prog').hidden=false;const shown=steps.filter((_,i)=>i<6||s.install);
+ $('steps').replaceChildren(...shown.map((t,i)=>{const l=document.createElement('li');l.textContent=t+((i===6||i===3)&&i===s.step&&s.running&&s.part?' '+Math.round(s.part*100)+' %':'');l.className=s.done||i<s.step?'done':i===s.step?(s.error?'fail':'now'):'';return l}));
  const p=$('log'),end=p.scrollTop+p.clientHeight>p.scrollHeight-20;p.textContent=s.lines.join('\n');if(end)p.scrollTop=p.scrollHeight;
  if(s.running){$('head').textContent='Working';note($('result'),'');return setTimeout(watch,500)}
  if(s.error){$('head').textContent='That did not work';note($('result'),s.error,'bad');$('det').open=true}

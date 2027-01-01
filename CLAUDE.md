@@ -5,7 +5,7 @@ same author: GT2, NFS3 (PS1 recompilation), NFS Porsche. Repo: github.com/gutste
 ## Rules
 * Code, comments, docs and commits in English; talk German with the user.
 * Never commit game data or anything made from it: `ISO/`, `disc/`, `build/`, `emu/` are ignored. No game scripts,
-  textures, screenshots or disassembly listings either. Check `git status` before every commit.
+  textures, screenshots or disassembly listings either. Only exception (the user's decision): the two menu pictures in `converter/pictures`. Check `git status` before every commit.
 * The real PSP is the truth. PPSSPP hides bugs (foreign stack pointers, caches) and is far too fast.
 * The PSP runs at 444 MHz (the user's decision, through ARK-5, set by the game at the start; `clock.txt`: other MHz). ARK keeps it until the PSP is restarted, so
   `clock.txt` with 333 only works after a restart. Compare only runs with the same clock (first line of `psp_prof.sh`).

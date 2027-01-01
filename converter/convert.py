@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Makes the PSP folder of Worms 4: Mayhem from the user's own disc image (PS2, PAL, SLES-530.96).
 
-    python converter/convert.py <image.iso> [--out output] [--install <drive or folder of the memory stick>] [--no-pictures] [--deflated]
+    python converter/convert.py <image.iso> [--out output] [--install <drive or folder of the memory stick>] [--deflated]
 
-Steps: check the disc, translate its program, build the loader, pack the data for the PSP, fetch the pictures for the menu, put the folder together.
-Python's standard library only; the pictures need Pillow (without it the folder has none). Nothing of the game is in this repository."""
-import argparse, concurrent.futures, hashlib, os, shutil, struct, subprocess, sys, time, urllib.request, zipfile, zlib
+Steps: check the disc, translate its program, build the loader, pack the data for the PSP, put the folder together.
+Python's standard library only. Nothing of the game is in this repository."""
+import argparse, concurrent.futures, hashlib, os, shutil, struct, subprocess, sys, time, zipfile, zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent)); import movies
@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent)); import movies
 HERE = Path(__file__).resolve().parent; ROOT = HERE.parent; WORK = ROOT / 'build' / 'converter'
 PROGRAM, PROGRAM_SHA = 'SLES_530.96', '2360bfcec1fa651b435e6753004af40bf46799478f9fff1b3da4529baa6ff8a5'
 FOLDER, TITLE = 'W4MPSP', 'Worms 4: Mayhem'
-STEPS = ['Check the disc', 'Translate the program', 'Build the loader', 'Convert the videos', 'Pack the data', 'Pictures for the menu', 'Put the folder together', 'Copy to the PSP']
+STEPS = ['Check the disc', 'Translate the program', 'Build the loader', 'Convert the videos', 'Pack the data', 'Put the folder together', 'Copy to the PSP']
 
 
 class Problem(Exception):
@@ -240,31 +240,17 @@ def pack(disc, log, stored=True, films=None):
 
 # ---------------------------------------------------------------- pictures, EBOOT.PBP
 ICON, BACK = (144, 80), (480, 272)
-SOURCES = {     # the game's title screen and the front of the PS2 box in the LaunchBox Games Database; box: the part used (left, top, right, bottom)
-    'ICON0.PNG': ('https://images.launchbox-app.com//c9eceb46-1915-42d5-b8da-e8785fc81594.png', (105, 8, 535, 247), ICON),
-    'PIC1.PNG': ('https://images.launchbox-app.com//92173b28-89d7-4f26-81cf-7d0a0159e84e.jpg', (6, 452, 800, 902), BACK)}
-
 
 def png_size(b): return struct.unpack('>II', b[16:24]) if b[:8] == b'\x89PNG\r\n\x1a\n' else None
 
 
-def pictures(log, fetch=True):
-    """converter/pictures/ICON0.PNG (144 x 80) and PIC1.PNG (480 x 272) of the user win; else they are fetched once and cut to size."""
-    got = {}; cache = WORK / 'pictures'; cache.mkdir(parents=True, exist_ok=True)
-    for name, (url, box, size) in SOURCES.items():
-        own = HERE / 'pictures' / name
-        if own.is_file():
-            b = own.read_bytes()
-            if png_size(b) == size: got[name] = b; log(f'{name}: your own picture'); continue
-            log(f'{name}: your picture is not a PNG of {size[0]} x {size[1]}, left out')
-        if (cache / name).is_file(): got[name] = (cache / name).read_bytes(); log(f'{name}: fetched before'); continue
-        if not fetch: continue
-        try:
-            import io; from PIL import Image
-            with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'}), timeout=20) as r: raw = r.read(8 << 20)
-            o = io.BytesIO(); Image.open(io.BytesIO(raw)).convert('RGB').crop(box).resize(size, Image.LANCZOS).save(o, 'PNG', optimize=True); got[name] = o.getvalue(); (cache / name).write_bytes(got[name]); log(f'{name}: fetched, {len(got[name]) >> 10} KB')
-        except ImportError: log(f'{name}: left out, Pillow is missing (pip install pillow)')
-        except Exception as e: log(f'{name}: left out ({e})')
+def pictures():
+    """The pictures that come with the converter: converter/pictures/ICON0.PNG (144 x 80) and PIC1.PNG (480 x 272)."""
+    got = {}
+    for name, size in (('ICON0.PNG', ICON), ('PIC1.PNG', BACK)):
+        p = HERE / 'pictures' / name; b = p.read_bytes() if p.is_file() else b''
+        if png_size(b) != size: raise Problem(f'converter/pictures/{name} is missing or not a PNG of {size[0]} x {size[1]}')
+        got[name] = b
     return got
 
 
@@ -319,15 +305,14 @@ def stick_folder(place):
     raise Problem(f'{place} has no folder PSP: is this the memory stick?')
 
 
-def convert(iso, out=None, install=None, log=print, step=lambda i: None, progress=None, fetch=True, stored=True, films='all'):
-    out = Path(out or ROOT / 'output'); step(0); disc, elf = check(iso); log(f'Worms 4: Mayhem, PAL ({PROGRAM}), {len(disc.files)} files')
+def convert(iso, out=None, install=None, log=print, step=lambda i: None, progress=None, stored=True, films='all'):
+    out = Path(out or ROOT / 'output'); step(0); disc, elf = check(iso); pics = pictures(); log(f'Worms 4: Mayhem, PAL ({PROGRAM}), {len(disc.files)} files')
     if install: stick_folder(install)                           # say so before the work, not after it
     step(1); program = translate(elf, log)
     step(2); prx = build_loader(log)
     step(3); made = videos(disc, log, films, progress)
     step(4); data = pack(disc, log, stored, made)
-    step(5); pics = pictures(log, fetch)
-    step(6); folder = out / 'PSP' / 'GAME' / FOLDER; (folder / 'disc').mkdir(parents=True, exist_ok=True); (folder / 'walk').mkdir(exist_ok=True)
+    step(5); folder = out / 'PSP' / 'GAME' / FOLDER; (folder / 'disc').mkdir(parents=True, exist_ok=True); (folder / 'walk').mkdir(exist_ok=True)
     (folder / 'EBOOT.PBP').write_bytes(pbp(prx.read_bytes(), pics))
     for n in ('image.bin', 'stubs.bin', 'hot.bin'): shutil.copyfile(program / n, folder / n)
     target = folder / 'disc' / 'disc.iso'
@@ -336,13 +321,13 @@ def convert(iso, out=None, install=None, log=print, step=lambda i: None, progres
         try: os.link(data, target)                              # no second copy of the large file on the same drive
         except OSError: shutil.copyfile(data, target)
     log(f'finished: {folder}, {sum(p.stat().st_size for p in folder.rglob("*") if p.is_file()) >> 20} MB')
-    if install: step(7); copy_new(folder, stick_folder(install), log, progress)
+    if install: step(6); copy_new(folder, stick_folder(install), log, progress)
     return folder
 
 
 if __name__ == '__main__':
-    a = argparse.ArgumentParser(description=__doc__.split('\n')[0]); a.add_argument('image'); a.add_argument('--out'); a.add_argument('--install', metavar='PLACE'); a.add_argument('--no-pictures', action='store_true'); a.add_argument('--deflated', action='store_true', help='leave DATA.ZIP compressed: 200 MB less, longer loading')
+    a = argparse.ArgumentParser(description=__doc__.split('\n')[0]); a.add_argument('image'); a.add_argument('--out'); a.add_argument('--install', metavar='PLACE'); a.add_argument('--deflated', action='store_true', help='leave DATA.ZIP compressed: 200 MB less, longer loading')
     a.add_argument('--videos', default='all', metavar='LANGUAGES', help='all, none, or names with commas: ' + ', '.join(LANGUAGES).lower())
     o = a.parse_args(); t = time.time()
-    try: convert(o.image, o.out, o.install, step=lambda i: print(f'[{i + 1}/{len(STEPS)}] {STEPS[i]}', flush=True), fetch=not o.no_pictures, stored=not o.deflated, films=o.videos); print(f'{time.time() - t:.0f} s')
+    try: convert(o.image, o.out, o.install, step=lambda i: print(f'[{i + 1}/{len(STEPS)}] {STEPS[i]}', flush=True), stored=not o.deflated, films=o.videos); print(f'{time.time() - t:.0f} s')
     except Problem as e: sys.exit(f'Problem: {e}')
