@@ -199,7 +199,7 @@ def rewrite(data, target, stored, log):
             common = struct.pack('<HHHHHIIIHH', 20, 0, 8, time_, day, crc, len(body), i.file_size, len(name), 0)
             directory.append(struct.pack('<IH', 0x02014b50, 20) + common + struct.pack('<HHHII', 0, 0, 0, i.external_attr, out.tell()) + name); out.write(struct.pack('<I', 0x04034b50) + common + name + body)
         at = out.tell(); d = b''.join(directory); out.write(d + struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, len(directory), len(directory), len(d), at, 0))
-    log(f'DATA.ZIP {data.stat().st_size >> 20} MB -> {target.stat().st_size >> 20} MB{', unpacked' if stored else ''}')
+    log(f'DATA.ZIP {data.stat().st_size >> 20} MB -> {target.stat().st_size >> 20} MB' + (', unpacked' if stored else ''))
 
 
 def wanted(name):
