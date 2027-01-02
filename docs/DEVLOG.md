@@ -442,3 +442,15 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
 * PSP, scripted match, work per picture with 51 MB against 55: StormTheCastle 33.3 / 33.1 ms, ReSubmission 31.5 / 31.6 ms, worst second 42 / 42 and 44 / 43. No set without a place.
 * PSP, `lowmem.txt` 4 and `-DVOLTEST`, which also saves the game every 12 s: saved three times during the match (0.5 to 1.1 s each, result 0), volatile memory given back in between, match goes on, sound without gaps.
 * Not tested: sleep during a match.
+
+## 2 Jan 2027: no sound effects
+* Reported by the user: no sound after the first shot, music back for a moment in the next turn, effects always missing. All effects kept in the sound memory (weapons, explosions, clicks of
+  the menu) were missing since the sound went in; only streams (music, speech, some effects) were heard. Line above, "effects of weapons not tested by hand yet", was the open end.
+* Cause: the library takes a bank as loaded when its buffer, reported as active before, is missing from the list of active buffers (4a1458 sets the state to 0, 4a21e0 calls back). `sal.c` kept it
+  in the list for ever with a flag in the upper bits of the mode, which the library cuts off. Now a loaded bank is reported once and then left out.
+* Commands 9 and 10 (a voice that plays sounds one after the other) came up for the first time and are done too; the game puts in one sound at a time so far.
+* PPSSPP, same shots: command 7 (play from memory) 0 -> 64 times, 10 35 times, up to 40 voices at an explosion instead of 3, 25 samples clipped in the loudest second.
+  No command left that changes what is heard in this run. On the PSP: effects heard by the user. Measured over USB with the same shots: up to 42 voices, never more than
+  11.8 ms between two blocks of 11.6 ms, no piece of a stream too late, 23 to 31 fps in the match.
+* False trails: the log on the memory stick, 444 MHz, the additional 4 MB. Test runs started from the memory stick hung the PSP, most likely in the automatic screenshots (`shot1.raw`
+  stayed empty, the runs ended at about the time of it): always put `noshots.txt` beside a test run on the stick.

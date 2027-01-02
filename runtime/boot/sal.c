@@ -16,8 +16,8 @@ static void done(void) { out[1] = cur; out += 2 + cur; }
 #define W(i) ((u32)(u16)p[i])
 
 typedef struct { u32 used, lbn, size, start, len; } SFile;
-typedef struct { volatile u32 active, state, mode; u32 spu, size, file, master, ch, ilv, valid, start; SFile src; volatile u32 loaded; volatile int loop; } SBuf;      /* master: number + 1 of the buffer whose stream this one is a channel of; state 0 filling, 1 playing, 2 finished */
-typedef struct { u32 buf, addr, loopstart, loopend, len, offset, pitch, state, wait; } SVoice;       /* buf: number + 1 */
+typedef struct { volatile u32 active, state, mode; u32 spu, size, file, master, ch, ilv, valid, start; SFile src; volatile u32 loaded; volatile int loop, told; } SBuf;      /* master: number + 1 of the buffer whose stream this one is a channel of; state 0 filling, 1 playing, 2 finished */
+typedef struct { u32 buf, addr, loopstart, loopend, len, offset, pitch, state, have, next[4]; } SVoice;       /* buf: number + 1; commands 9 and 10, sounds one after the other: have 1: one is set, 2: next[] follows it */
 #define NFILE 256
 static SFile file[NFILE]; static SBuf buf[NB]; static SVoice voice[NV]; static u32 nbuf = 8, spu_mem, iop_next = 0x100000; static SceUID wake;
 #define SPU_SIZE 0x200000u
@@ -87,14 +87,18 @@ static void v_start(u32 v, int loop) {
     c->gen++; sync_out(); c->on = 1; q->state = 1;
 }
 static void v_stop(u32 v) { CTL(v)->on = 0; voice[v].state = 0; }
+static void v_sound(SVoice *q, const s16 *p) { q->buf = 0; q->addr = L(1); q->loopstart = L(3); q->loopend = L(5); q->len = L(7); q->offset = 0; }
 static u32 v_state(u32 v) {
     SVoice *q = &voice[v]; volatile VCtl *c = CTL(v); if (!q->state) return 0; volatile VSt *s = &SND->st[v];
+    if (s->gen == c->gen && s->ended && q->have == 2) { q->have = 1; q->addr = q->next[0]; q->loopstart = q->next[1]; q->loopend = q->next[2]; q->len = q->next[3]; q->offset = 0; v_start(v, c->loop); return 1; }
     if (s->gen == c->gen && s->ended) { if (q->buf) buf[root(q->buf - 1)].state = 2; v_stop(v); return 0; }
     return q->buf && buf[root(q->buf - 1)].active && !buf[root(q->buf - 1)].state ? 2 : 1;
 }
 static u32 b_pos(u32 b) { b = root(b); volatile VStream *s = &SND->stream[b]; return s->total ? s->avail % s->total * s->half : 0; }
 static void status(void) {
     u32 vs[NV], n = 0; for (u32 v = 0; v < NV; v++) vs[v] = v_state(v);
+    /* a bank counts as loaded for the library when its buffer, reported as active once, is no longer in the list (4a1458, 4a21e0): only then are its sounds played */
+    for (u32 b = 0; b < nbuf; b++) { SBuf *q = &buf[b]; if (!q->active || q->mode != 4) continue; if (q->state == 2 && q->told) q->active = 0; q->told = 1; }
     for (u32 b = 0; b < nbuf; b++) n += buf[root(b)].active != 0 && (b == root(b) || buf[b].master); begin(0); put(n);
     for (u32 b = 0; b < nbuf; b++) { SBuf *q = &buf[root(b)]; if (!q->active) continue; put(b << 4); put(q->mode | (q->state == 2 ? 0x80000000u : 0)); put(buf[b].spu); put((u32)-1); put(q->mode == 4 ? q->loaded : b_pos(b)); put(0); }
     for (u32 b = 0; b < nbuf; b++) put(0);
@@ -110,12 +114,14 @@ static void one(u32 id, const s16 *p, u32 k) {
     case 3: q->pitch = W(1); set_step(v); break;
     case 5: c->loop = W(1) != 0; if (q->buf) buf[root(q->buf - 1)].loop = W(1) != 0; break;
     case 6: q->offset = L(1); break;
-    case 7: q->buf = 0; q->addr = L(1); q->loopstart = L(3); q->loopend = L(5); q->len = L(7); q->offset = 0; break;
-    case 8: q->buf = W(1) % NB + 1; q->offset = 0; break;
+    case 7: q->have = 0; v_sound(q, p); break;
+    case 9: v_stop(v); q->have = 0; q->buf = 0; q->len = 0; break;
+    case 10: if (!q->have) { q->have = 1; v_sound(q, p); } else { q->have = 2; for (int i = 0; i < 4; i++) q->next[i] = L(1 + 2 * i); } break;
+    case 8: q->have = 0; q->buf = W(1) % NB + 1; q->offset = 0; break;
     case 12: v_start(v, W(1) != 0); break;
     case 13: c->paused = 1; break;
     case 14: v_stop(v); break;
-    case 15: if (q->buf) buf_stop(q->buf - 1); v_stop(v); q->buf = 0; q->offset = 0; break;
+    case 15: if (q->buf) buf_stop(q->buf - 1); v_stop(v); q->buf = 0; q->have = 0; q->offset = 0; break;
     case 23: { u32 l, z; if (disc_file((const char *)(p + 3), &l, &z)) file[f] = (SFile){1, l, z, L(1), z}; else file[f].used = 0; } break;
     case 24: file[W(1) % NFILE] = file[f]; break;
     case 26: if (file[f].used) { begin(26); put(f); put(file[f].lbn); put(file[f].size); put(1); done(); } break;
@@ -127,7 +133,7 @@ static void one(u32 id, const s16 *p, u32 k) {
     case 33: case 40: if (s->active || s->master) buf_stop(b); break;
     case 36: s->spu = L(1); break;
     case 38: s->file = W(1); break;
-    case 39: if (W(1) == 4) { s->src = file[s->file % NFILE]; s->loaded = 0; s->state = s->src.used && s->src.len ? 0 : 2; s->mode = 4; sync_out(); s->active = 1; sceKernelSignalSema(wake, 1); } else buf_start(b, W(1) != 1, 0); break;
+    case 39: if (W(1) == 4) { s->src = file[s->file % NFILE]; s->loaded = 0; s->state = s->src.used && s->src.len ? 0 : 2; s->mode = 4; s->told = 0; sync_out(); s->active = 1; sceKernelSignalSema(wake, 1); } else buf_start(b, W(1) != 1, 0); break;
     case 41: s->ilv = L(2); s->ch = W(1); break;
     case 42: { u32 m = W(1) % NB; s->master = m + 1; s->ch = W(2); s->spu = L(3); } break;
     case 43: buf[root(b)].valid = L(1); break;
