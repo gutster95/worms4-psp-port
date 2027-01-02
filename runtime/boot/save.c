@@ -11,7 +11,7 @@
 #include "save_icon.h"
 #define CARD_MAX 0x20040                                        /* the game's file has always 128 KB (PS2.SaveSize) */
 enum { INFO = 1, OPEN, CLOSE, SEEK, READ, WRITE, FLUSH = 10, MKDIR, FORMAT = 16 };
-extern void *gx_memory(u32 n), gx_release(void *p); extern char home[];
+extern void *gx_memory(u32 n), gx_release(void *p), vol_give(void), vol_back(void); extern char home[];
 typedef struct { u32 magic, size, sum, made; } Head;            /* made: the directory of the game exists on the card */
 static struct { Head h; u8 data[]; } *card; static int asked, cmd, result, changed, was_told;
 static struct { u8 used, real, wrote; u32 pos, size; } file[4];
@@ -49,10 +49,13 @@ static int utility(SceSize n, void *arg) {
 /* on a thread of its own: the game's threads have their stacks in the game's memory, which the PSP's kernel does not like */
 static int run(int mode) {
     u32 t = sceKernelGetSystemTimeLow(); SceUID th = sceKernelCreateThread("savedata", utility, 0x18, 0x4000, PSP_THREAD_ATTR_USER, 0); if (th < 0) return th;
-    sceKernelStartThread(th, sizeof mode, &mode); sceKernelWaitThreadEnd(th, 0); sceKernelDeleteThread(th);
+    vol_give(); sceKernelStartThread(th, sizeof mode, &mode); sceKernelWaitThreadEnd(th, 0); sceKernelDeleteThread(th); vol_back();
     say("savegame: %s, result %08x, %u bytes, %u ms\n", mode == PSP_UTILITY_SAVEDATA_AUTOSAVE ? "saved" : "loaded", (unsigned)sp.base.result, (unsigned)card->h.size, (unsigned)(sceKernelGetSystemTimeLow() - t) / 1000); return sp.base.result;
 }
 static int store(void) { card->h.sum = check(); return run(PSP_UTILITY_SAVEDATA_AUTOSAVE) ? -5 : 0; }
+#ifdef VOLTEST
+void save_test(void) { if (card) store(); }                     /* writes what was loaded, in the middle of a match */
+#endif
 static int ready(void) {
     if (asked) return card != 0; asked = 1; card = gx_memory(CARD_MAX); if (!card) { say("savegame: no memory\n"); return 0; }
     memset(card, 0, sizeof(Head)); int r = run(PSP_UTILITY_SAVEDATA_AUTOLOAD);

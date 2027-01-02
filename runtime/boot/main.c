@@ -69,11 +69,23 @@ void trace_picture(u32 draws) {                                  /* after every 
    while it loads and draws nothing, after two seconds from here. */
 volatile int exit_asked;
 static int on_exit(int a, int c, void *p) { exit_asked = 1; for (int i = 0; i < 20 && exit_asked == 1; i++) sceKernelDelayThread(100000); if (exit_asked == 1) { say("ending from the outside\n"); finish(); } return 0; }
+/* The PSP goes to sleep: nobody may hold the volatile memory then */
+extern void vol_give(void), vol_back(void);
+static int on_power(int a, int what, void *p) { static int given; if (what & (PSP_POWER_CB_POWER_SWITCH | PSP_POWER_CB_SUSPENDING)) { if (!given) { given = 1; vol_give(); } } else if ((what & PSP_POWER_CB_RESUME_COMPLETE) && given) { given = 0; vol_back(); } return 0; }
+#ifdef VOLTEST                                                 /* every 3 s somebody else takes the volatile memory for 0.3 s and fills it with rubbish; every 12 s the game is saved instead */
+extern int sceKernelVolatileMemTryLock(int, void **, int *), sceKernelVolatileMemUnlock(int);
+extern void save_test(void);
+static int vol_test(SceSize n, void *p) { for (int i = 1;; i++) { sceKernelDelayThread(3000000); if (i % 4 == 0) { save_test(); continue; } vol_give(); void *m = 0; int z = 0, r = sceKernelVolatileMemTryLock(0, &m, &z); if (r >= 0 && m) { memset(m, 0xd5, z); sceKernelDcacheWritebackInvalidateAll(); sceKernelDelayThread(300000); sceKernelVolatileMemUnlock(0); } say("VOLTEST %x %x\n", r, z); vol_back(); } return 0; }
+#endif
 static int exit_thread(SceSize n, void *p) {
+#ifdef VOLTEST
+    { SceUID t = sceKernelCreateThread("voltest", vol_test, 0x12, 0x2000, THREAD_ATTR_USER, 0); if (t >= 0) sceKernelStartThread(t, 0, 0); }
+#endif
     int cb = sceKernelCreateCallback("exit", on_exit, 0), r = sceKernelRegisterExitCallback(cb); if (cb < 0 || r < 0) say("no exit callback %08x %08x\n", cb, r);
 #ifdef HOMETEST
     sceKernelDelayThread(HOMETEST * 1000000); say("test: the exit callback is called\n"); sceKernelNotifyCallback(cb, 0);
 #endif
+    { int p = sceKernelCreateCallback("power", on_power, 0); if (p >= 0) scePowerRegisterCallback(-1, p); }
     sceKernelSleepThreadCB(); return 0;
 }
 /* 444 MHz is what the game runs at (the user's decision; 333 is too slow). Only ARK-5 can do it, in steps from 333; elsewhere it stays at 333. ARK keeps
@@ -92,13 +104,14 @@ static void clock_up(void) {
     scePowerSetClockFrequency(333, 333, 166); say("real clock at 333: %u MHz\n", (unsigned)real_mhz()); if (mhz > 333) { sctrlHENSetSpeed(mhz, mhz / 2); sceKernelDelayThread(100000); } say("clock: %u MHz, before %u, %d asked for\n", (unsigned)sctrlHENGetSpeed(), (unsigned)was, mhz); say("real clock %u MHz\n", (unsigned)real_mhz());
 }
 static int stop_asked(void) { char s[160]; snprintf(s, sizeof s, "%s/stop.txt", home); SceUID o = test_open(s); if (o < 0) return 0; sceIoClose(o); return 1; }      /* stop.txt: ends a run of more than 15 minutes cleanly */
-/* Started from the PSP's menu a program gets 51 MB, started by another program 55 (ARK-5, PSP-3000, measured): the 4 MB at the top are only given away with the second start. We need them,
-   so the program starts itself once more. The mark is a file (again.txt, deleted at the next start): the second argument did not show up in the log of the real PSP, and without a mark
-   a PSP with too little memory would start for ever. sceKernelLoadExec refuses that (80020149), ARK's own call does it. lowmem.txt: act as if there were too little
-   memory (1: at the first start, 2: always). */
-#define NEED 54500000u
+/* ARK gives a program 55 MB, or only 51 if the PSP has its partition 11 (ARK's high_mem.c): that changes from start to start, whatever the settings. The game gets along with 51 and about
+   1.5 MB less for plugins (arena_open in gfx.c). Less than that is the normal memory of 24 MB, because the firmware did not look at MEMSIZE: then starting once more can help. The mark of the
+   second start is a file (again.txt, deleted at the next start). sceKernelLoadExec refuses that (80020149), ARK's own call does it. lowmem.txt, for tests: 1, 2: act as if there were too little
+   (1: at the first start, 2: always); 3: take away what is above 51 MB; 4: 1.3 MB more than that. */
+#define NEED 50000000u
 static void enough_memory(int argc, char **argv, int again) {
     u32 have = sceKernelMaxFreeMemSize(); int r = 0; say("start %d, %d arguments, %u bytes free\n", again + 1, argc, (unsigned)have); char t = '0'; SceUID o = test_open("lowmem.txt"); if (o >= 0) { sceIoRead(o, &t, 1); sceIoClose(o); }
+    if (t == '3' || t == '4') { u32 want = 50524u * 1024 - (t == '4' ? 1300u * 1024 : 0); if (have > want) { int m = sceKernelAllocPartitionMemory(2, "test", PSP_SMEM_High, have - want, 0); have = sceKernelMaxFreeMemSize(); say("test: %x, %u bytes free now\n", m, (unsigned)have); } }
     if (t == '2' || (t == '1' && !again)) have = 1; if (have >= NEED) return;
     if (!again && argc > 0 && (!strncmp(argv[0], "ms0:", 4) || !strncmp(argv[0], "ef0:", 4))) {
         static char a[200]; static struct SceKernelLoadExecVSHParam p; int n = snprintf(a, sizeof a - 8, "%s", argv[0]) + 1; p.size = sizeof p; p.args = n; p.argp = a; p.key = "game";

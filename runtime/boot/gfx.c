@@ -28,7 +28,7 @@
 #ifdef TRACEC
 #define CACHE_BYTES (4608 * 1024)
 #else
-#define CACHE_BYTES (6656 * 1024)          /* vertices kept */
+#define CACHE_BYTES (6656 * 1024)          /* vertices kept; less when there is less memory (arena_open), then the volatile 4 MB help out */
 #endif
 #define SKIN_BYTES (768 * 1024)            /* packed skinned sets */
 static u32 *lists[2]; static u8 *pools[2]; static u32 pool_n, frame_no; static int in_frame, started;
@@ -40,15 +40,27 @@ static volatile u32 sent, drawn;
 static void ge_done(int id) { drawn = sent; ge_us = sceKernelGetSystemTimeLow() - ge_start; if (ge_us > ge_max) ge_max = ge_us; }
 
 /* ---------- memory behind the game's own ---------- */
+extern int snd_has_memory(void);
 #ifdef TRACEC                                                   /* the trace needs memory of its own */
 #define ARENA (16 * 1024 * 1024)
 #else
 #define ARENA (17 * 1024 * 1024)      /* 0.6 MB of it stay free on every map; the 2 MB for the sound lie beside it (sal.c) */
 #endif
 typedef struct Blk { u32 size, used; struct Blk *next; u32 pad[13]; } Blk;       /* 64 bytes: blocks never share a cache line */
-static Blk *arena;
+static Blk *arena; static u32 cache_bytes = CACHE_BYTES;
+/* ARK gives a program 55 MB, or 51 when the PSP has its partition 11 (4 MB), which changes from start to start and which no setting changes. What is missing is taken from the kept
+   vertices: they can be made again at any time and have a second place in the volatile memory (vol_take). */
+#define CACHE_LEAST (1024 * 1024)
+#define SPARE (256 * 1024)                                      /* stacks of the threads started later */
+static void arena_open(void) {
+    u32 most = ARENA, left = sceKernelMaxFreeMemSize(), keep = SPARE + (snd_has_memory() ? 0 : 0x200000 + 128); left = left > keep ? (left - keep) & ~0xffffu : 0; if (left < most) most = left;
+    if (ARENA - most > CACHE_BYTES - CACHE_LEAST) most = ARENA - (CACHE_BYTES - CACHE_LEAST);
+    SceUID m = sceKernelAllocPartitionMemory(2, "gfx", PSP_SMEM_Low, most + 64, 0); if (m < 0) { say("no graphics memory %08x\n", m); finish(); }
+    cache_bytes = CACHE_BYTES - (ARENA - most); say("graphics memory: %u KB, %u KB of it for kept vertices\n", (unsigned)most >> 10, (unsigned)cache_bytes >> 10);
+    arena = (Blk *)(((u32)sceKernelGetBlockHeadAddr(m) + 63) & ~63u); arena->size = most - 64; arena->used = 0; arena->next = 0;
+}
 static void *gx_alloc(u32 n) {
-    if (!arena) { SceUID m = sceKernelAllocPartitionMemory(2, "gfx", PSP_SMEM_Low, ARENA + 64, 0); if (m < 0) { say("no graphics memory %08x\n", m); finish(); } arena = (Blk *)(((u32)sceKernelGetBlockHeadAddr(m) + 63) & ~63u); arena->size = ARENA - 64; arena->used = 0; arena->next = 0; }
+    if (!arena) arena_open();
     n = (n + 63) & ~63u;
     for (Blk *b = arena; b; b = b->next) { if (b->used) continue; while (b->next && !b->next->used) { b->size += b->next->size + 64; b->next = b->next->next; }
         if (b->size < n) continue; if (b->size >= n + 1024) { Blk *r = (Blk *)((u8 *)(b + 1) + n); r->size = b->size - n - 64; r->used = 0; r->next = b->next; b->next = r; b->size = n; } b->used = 1; return b + 1; }
@@ -354,7 +366,7 @@ static Kept *kept; static u8 *cache; static u32 n_nokeep, skin_n, cache_n, n_kep
 #define SET pad[0]
 #define LOST pad[1]                                            /* picture in which the block was found without a set */
 typedef struct { Blk *first, *rover; u32 full_at, bytes; } Heap;
-static Heap in_ram, in_vram; static u32 n_sweeps, n_moved;
+static Heap in_ram, in_vram, in_vol; static u32 n_sweeps, n_moved;
 #define IS_VRAM(v) ((u32)(v) < 0x08000000)
 static void sweep(Heap *p, u32 age) {
     n_sweeps++; p->bytes = 0; for (Blk *b = p->first; b; b = b->next) { if (!b->used) continue; Kept *k = kept + b->SET;
@@ -387,10 +399,21 @@ static u8 *place_vram(u32 need, u32 set) {                     /* the video memo
     if (p->full_at && frame_no - p->full_at < 30) return 0;
     u8 *v = place_in(p, need, set); if (v) return v; sweep(p, 90); if ((v = place_in(p, need, set))) return v; p->full_at = frame_no; return 0;
 }
+/* The volatile 4 MB at 08400000: every program may have them, but the PSP's own dialogs (savegames) and our walk map need them too. So they are only taken when the other places are
+   full, and given back when asked for: the sets in them are forgotten and made again. */
+static volatile int vol_on, vol_wanted, unsent; static void *vol_at; static u32 n_vol_given;       /* unsent: a picture is being made, the graphics chip has not got it yet */
+extern int sceKernelVolatileMemTryLock(int, void **, int *), sceKernelVolatileMemUnlock(int);
+static int vol_take(void) {
+    static u32 tried; if (vol_on) return 1; if (vol_wanted || (tried && frame_no - tried < 60)) return 0; tried = frame_no | 1; void *m = 0; int n = 0; if (sceKernelVolatileMemTryLock(0, &m, &n) < 0) return 0;
+    if (!m || n < 0x100000) { sceKernelVolatileMemUnlock(0); return 0; } vol_at = m; heap_open(&in_vol, m, n); in_vol.full_at = 0; in_vol.bytes = 0; vol_on = 1; say("kept vertices: %u KB more at %08x, picture %u\n", (unsigned)n >> 10, (unsigned)(u32)m, (unsigned)frame_no); return 1;
+}
 static u8 *place(u32 need, u32 set) {
     u8 *v = place_vram(need, set); if (v) { cache_n += need; return v; }
-    need = (need + 63) & ~63u; if (!in_ram.first) heap_open(&in_ram, cache, CACHE_BYTES); if (in_ram.full_at == frame_no) return 0;
-    for (int pass = 0; pass < 3; pass++) { if (pass) { sweep(&in_ram, pass == 1 ? 120 : 40); in_ram.rover = in_ram.first; } if ((v = place_in(&in_ram, need, set))) { cache_n += need; return v; } }
+    need = (need + 63) & ~63u; if (!in_ram.first) heap_open(&in_ram, cache, cache_bytes); if (in_ram.full_at == frame_no) return 0;
+    for (int pass = 0; pass < 3; pass++) {
+        if (pass) { sweep(&in_ram, pass == 1 ? 120 : 40); in_ram.rover = in_ram.first; } if ((v = place_in(&in_ram, need, set))) { cache_n += need; return v; }
+        if (cache_bytes < CACHE_BYTES && vol_take()) { if (pass) { sweep(&in_vol, pass == 1 ? 120 : 40); in_vol.rover = in_vol.first; } if ((v = place_in(&in_vol, need, set))) { cache_n += need; return v; } }
+    }
     in_ram.full_at = frame_no; return 0;
 }
 /* a set that lies in the main memory and is looked at the long way: move it if there is room by now. Its old block is freed three pictures later (LOST). */
@@ -462,7 +485,7 @@ static Skinned *skin_set(const Src *q, u32 n, const u32 *list) {
     }
     qsort(v, nu, sizeof *v, by_bones); for (u32 i = 0; i < nu; i++) place[v[i].pad] = i;
     u32 need = ((nu * sizeof(SkinV) + 15) & ~15u) + ((n * 2 + 15) & ~15u); if (skin_n + need > SKIN_BYTES) { cache_full = 1; gx_free(v); gx_free(hash); return 0; }
-    *k = (Skinned){(u32)q->pc, (u32)q->pt, (u32)q->pn, n, sig, (u32)list, nu, (SkinV *)(cache + CACHE_BYTES + skin_n), 0}; k->ix = (u16 *)((u8 *)k->v + ((nu * sizeof(SkinV) + 15) & ~15u)); skin_n += need;
+    *k = (Skinned){(u32)q->pc, (u32)q->pt, (u32)q->pn, n, sig, (u32)list, nu, (SkinV *)(cache + cache_bytes + skin_n), 0}; k->ix = (u16 *)((u8 *)k->v + ((nu * sizeof(SkinV) + 15) & ~15u)); skin_n += need;
     memcpy(k->v, v, nu * sizeof *v); for (u32 i = 0; i < n; i++) k->ix[i] = place[of[i]]; if (me_on) sceKernelDcacheWritebackRange((void *)((u32)k->v & ~63u), (need + 127) & ~63u); gx_free(v); gx_free(hash);
     if (n_skins++ < 6) say("skinned set: %u points, %u different, %u bones\n", (unsigned)n, (unsigned)nu, (unsigned)nb); return k;
 }
@@ -524,6 +547,18 @@ static void geo_pack(void) {
     for (u32 f = 0; f < NSTRIP; f++) if (at[f]) { Geo *k = geos + at[f] - 1; if (to != f) memmove(strips + to, strips + f, k->count * sizeof *strips); k->first = to; to += k->count; }
     n_strips = to; if (to > NSTRIP * 7 / 8) geo_clear(); land_moved(); sceKernelDcacheWritebackRange(strips, NSTRIP * sizeof *strips);
 }
+/* Somebody else needs the volatile memory: wait until no picture is being made or drawn, forget what lies there, unlock. Until vol_back() it is not taken again. */
+void vol_give(void) {
+    vol_wanted++; if (!vol_on) return; u32 t = sceKernelGetSystemTimeLow(); int late = 0;
+    for (;;) {
+        int k = sceKernelSuspendDispatchThread(); late = sceKernelGetSystemTimeLow() - t > 1000000;
+        if ((!unsent && drawn == sent) || late) break; sceKernelResumeDispatchThread(k); sceKernelDelayThread(1000); continue;
+    }
+    u32 lo = (u32)in_vol.first, n = 0; for (u32 i = 0; i < NKEPT; i++) if ((u32)kept[i].v - lo < 0x400000) { kept[i].v = 0; n++; }
+    geo_clear(); land_moved(); sceKernelDcacheWritebackRange(strips, NSTRIP * sizeof *strips); in_vol.first = in_vol.rover = 0; vol_on = 0; n_vol_given++; sceKernelResumeDispatchThread(1);
+    sceKernelVolatileMemUnlock(0); say("volatile memory given back: %u sets forgotten, waited %u us%s\n", (unsigned)n, (unsigned)(sceKernelGetSystemTimeLow() - t), late ? ", in the middle of a picture" : "");
+}
+void vol_back(void) { if (vol_wanted > 0) vol_wanted--; }
 static void rec_add(const Kept *k, u32 type, float sx, float sy, float sz, int quad) {
     if (rec_n >= 16 || k->changes > 3 || (quad && (!quads_made || k->n > 8192))) { rec_n = 17; return; } Strip *b = rec + rec_n++; b->v = k->v; b->n = quad ? GU_TRIANGLES << 16 | k->n / 4 * 6 : GU_TRIANGLE_STRIP << 16 | k->n; b->type = quad ? type | GU_INDEX_16BIT : type; b->index = quad ? (u32)same : 0; rec_scale[0] = sx; rec_scale[1] = sy; rec_scale[2] = sz;
     for (int i = 0; i < 3; i++) { b->c[i] = (k->lo[i] + k->hi[i]) * 0.5f; b->e[i] = k->hi[i] - b->c[i]; } b->c[3] = k->tab ? 2 : 1; b->e[3] = k->edge;
@@ -899,10 +934,10 @@ void gx_begin(Frame *f, Ctx *c) {
     { static int once; if (!once++) dbl_test(); }
 #endif
     if (!started) { started = 1; if (video_memory() >= 0x400000) vpool = 0x04400000 - 2 * VPOOL - VSKIN, vskin = 0x04400000 - VSKIN; for (int i = 0; i < 2; i++) { lists[i] = gx_alloc(LIST_BYTES); pools[i] = gx_alloc(POOL_BYTES); if (!lists[i] || !pools[i]) { say("no memory for the lists\n"); finish(); } streams[i] = gx_alloc(STREAM_BYTES); outs[i] = gx_alloc(OUT_BYTES); state_mem[i] = gx_alloc(STATE_BYTES); if (!streams[i] || !outs[i] || !state_mem[i]) { say("no memory for the records\n"); finish(); } }
-        if (me_check) { check_mem = gx_alloc(OUT_BYTES); say("check of the Media Engine: %s\n", check_mem ? "on" : "no memory"); } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(CACHE_BYTES + SKIN_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); geos = gx_alloc(NGEO * sizeof *geos); strips = gx_alloc(NSTRIP * (sizeof *strips + 2));       /* and behind them the table of geo_pack */
+        if (me_check) { check_mem = gx_alloc(OUT_BYTES); say("check of the Media Engine: %s\n", check_mem ? "on" : "no memory"); } kept = gx_alloc(NKEPT * sizeof *kept); cache = gx_alloc(cache_bytes + SKIN_BYTES); skins = gx_alloc(NSKIN * sizeof *skins); if (skins) memset(skins, 0, NSKIN * sizeof *skins); geos = gx_alloc(NGEO * sizeof *geos); strips = gx_alloc(NSTRIP * (sizeof *strips + 2));       /* and behind them the table of geo_pack */
          if (!strips) geos = 0; geo_clear(); if (!kept || !cache) { say("no memory for kept vertices\n"); kept = 0; } else memset(kept, 0, NKEPT * sizeof *kept); sceKernelDcacheWritebackInvalidateAll();
         sceGuInit(); sceGuSetCallback(GU_CALLBACK_FINISH, ge_done); sceGuStart(GU_DIRECT, lists[0]); sceGuDispBuffer(W, H, 0, 512); sceGuFinish(); sceGuSync(0, 0); sceGuDisplay(GU_TRUE); }
-    fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = vpool_n = 0; in_frame = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_matrix = 0; light_list[0] = light_list[1] = 0;
+    fast_budget = 0; prof_start(); t_build = sceKernelGetSystemTimeLow(); pool_n = vpool_n = 0; in_frame = unsent = 1; n_draw = n_vert = 0; state = 0; fixed_set = 0; same_state = same_matrix = 0; light_list[0] = light_list[1] = 0;
     if (geo_full) geo_pack();
     if (cache_full) { FLE('K', 0); sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT); if (skins) memset(skins, 0, NSKIN * sizeof *skins); skin_n = 0; cache_full = 0; n_flush++; }
     sceGuStart(GU_SEND, lists[frame_no & 1]); sceGuDrawBuffer(GU_PSM_5650, (void *)(frame_no % NFB * FB_SIZE), 512); sceGuDepthBuffer((void *)(NFB * FB_SIZE), 512);
@@ -1052,7 +1087,7 @@ void gx_end(Frame *f, Ctx *c) {
 #ifdef NOGE
     if (n_draw > 300) { u32 *l = (u32 *)lists[frame_no & 1]; l[0] = 0x0f000000; l[1] = 0x0c000000; }      /* the graphics chip gets nothing to do: how much does it slow down the CPU? */
 #endif
-    sceKernelDcacheWritebackAll(); sent = frame_no; ge_start = sceKernelGetSystemTimeLow(); sceGuSendList(GU_TAIL, lists[frame_no & 1], 0); u32 mine = frame_no++; { extern u32 pic_no; pic_no = frame_no; }
+    sceKernelDcacheWritebackAll(); sent = frame_no; ge_start = sceKernelGetSystemTimeLow(); sceGuSendList(GU_TAIL, lists[frame_no & 1], 0); unsent = 0; u32 mine = frame_no++; { extern u32 pic_no; pic_no = frame_no; }
     /* far enough ahead? While loading a second thread draws too: everyone waits for his own picture, otherwise the more important one takes every free place */
     if (ahead > 0) { u32 w = sceKernelGetSystemTimeLow(); while ((s32)(mine - shown) > ahead + 1) sceDisplayWaitVblankStart(); gate_us = sceKernelGetSystemTimeLow() - w; }
     {   /* The loading screen (thread 3d25b8, more important than the one that loads) has four pictures and goes on to the next after drawing each of them four times.

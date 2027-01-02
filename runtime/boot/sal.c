@@ -56,6 +56,7 @@ static int player(SceSize n, void *a) {
         if (plain) sceAudioOutputBlocking(ch, movie_on ? 0 : PSP_AUDIO_VOLUME_MAX, (void *)SND->out[at % SND_BLOCKS]); else sceAudioSRCOutputBlocking(movie_on ? 0 : PSP_AUDIO_VOLUME_MAX, (void *)SND->out[at % SND_BLOCKS]); if (rec >= 0) sceIoWrite(rec, (void *)SND->out[at % SND_BLOCKS], SND_N * 4); at++; }
     return 0;
 }
+int snd_has_memory(void) { return spu_mem != 0; }
 void snd_start(void) {
     if (spu_mem) return; void *m = 0; int size = SPU_SIZE, r = sceKernelAllocPartitionMemory(2, "spu", PSP_SMEM_High, SPU_SIZE + 64, 0);      /* not the volatile 4 MB: the PSP's own dialogs (savegames, keyboard) hang without them */
     if (r >= 0) m = (void *)(((u32)sceKernelGetBlockHeadAddr(r) + 63) & ~63u);

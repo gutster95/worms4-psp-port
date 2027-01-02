@@ -839,7 +839,7 @@ static void walk_open(void) {
     char s[160]; const u32 *list = (u32 *)LIST0; u32 n = (LIST1 - LIST0) / 4, h = 2166136261u; walk_t = sceKernelGetSystemTimeLow();
     for (u32 i = 0; i < n; i++) { u32 c = W32(W32(list[i], 0), 44), m = W32(c, 24); h = sum(h, &m, 1); for (u32 j = 0; j < m; j++) h = sum(h, (void *)(W32(c, 64 + 4 * j) + 20), 4); }
     u32 o = G32(0x5b7e38); if (o) { Land l; land_open(&l, o); h = sum(h, l.h, l.n); land_close(&l); }
-    walk_sum = h; walk_n = walk_have = walk_at = walk_bad = 0; { void *m = 0; int size = 0; walk = sceKernelVolatileMemTryLock(0, &m, &size) < 0 ? 0 : m; } if (!walk) return;      /* the 4 MB that are only used by the PSP's own dialogs */
+    walk_sum = h; walk_n = walk_have = walk_at = walk_bad = 0; { extern void vol_give(void), vol_back(void); void *m = 0; int size = 0; vol_give(); walk = sceKernelVolatileMemTryLock(0, &m, &size) < 0 ? 0 : m; vol_back(); } if (!walk) return;      /* the 4 MB that are only used by the PSP's own dialogs */
     walk_name(s, sizeof s); SceUID f = sceIoOpen(s, PSP_O_RDONLY, 0); if (f >= 0) { int k = sceIoRead(f, walk, WALKS * sizeof *walk); sceIoClose(f); if (k > 0) walk_have = k / sizeof *walk; }
 }
 static u32 walk_first;

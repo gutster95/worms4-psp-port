@@ -432,3 +432,13 @@ The PSP hung and could not be reached, so nothing here is measured on it yet.
   with none drawn at all StormTheCastle takes 32.6 ms against 32.0 (noise), so the effects stay as they are.
 * Profiles need `build/w4boot.nm` of the same build. With an old one the names are wrong: a function shown with 5 % took 0.8 %.
 * Never translate while `layout_all.sh` runs: it builds a tracing version in the same folders.
+
+## 2 Jan 2027: "not enough memory" although ARK is set up correctly
+* Reported by players and seen on our own PSP-3000: 50,524 KB free after the second start, 53,222 wanted. Starting once more (1 Jan) was luck: ARK's source shows that a program gets 51 MB instead of 55 whenever
+  partition 11 exists. Now the game needs 48,828 KB and no second start (see ARCHITECTURE, memory).
+* `lowmem.txt` 3 leaves exactly the memory of that PSP, 4 takes 1.3 MB more. PPSSPP: StormTheCastle and ReSubmission play with both, no `FLASH`.
+* `EXTRA=-DVOLTEST`: every 3 s another thread takes the volatile memory and fills it with rubbish for 0.3 s. Five times in a match, 26 to 236 sets forgotten, waited 17 ms at most, no `FLASH`, pictures in order.
+* On the PSP-3000, started from the memory stick: 51,735,040 bytes free at the first start (the case of the message) and the game runs.
+* PSP, scripted match, work per picture with 51 MB against 55: StormTheCastle 33.3 / 33.1 ms, ReSubmission 31.5 / 31.6 ms, worst second 42 / 42 and 44 / 43. No set without a place.
+* PSP, `lowmem.txt` 4 and `-DVOLTEST`, which also saves the game every 12 s: saved three times during the match (0.5 to 1.1 s each, result 0), volatile memory given back in between, match goes on, sound without gaps.
+* Not tested: sleep during a match.

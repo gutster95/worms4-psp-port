@@ -25,7 +25,7 @@ with `LIVEMASK=1`).
 ## Memory (PSP-3000, large memory mode)
 | Address | Content |
 |---|---|
-| 0x08400000 | the 4 MB that all PSP programs may lock (`sceKernelVolatileMemLock`). The PSP's own dialogs (savegames) need them, so they are only taken for a short time: walk map while loading, profiler, draw log |
+| 0x08400000 | the 4 MB that all PSP programs may lock (`sceKernelVolatileMemLock`). The PSP's own dialogs (savegames) need them, so they are only lent: kept vertices when memory is short, walk map while loading, profiler, draw log |
 | 0x08804000 | our program (w4boot) |
 | 0x08900000 | game image, bss and game heap up to 0x0a7ff000 |
 | 0x0a800000 | stubs, helper address in word 0; code of the hooks from +0x1f0000 |
@@ -33,8 +33,10 @@ with `LIVEMASK=1`).
 | behind it | graphics memory: display lists, vertex pools, kept vertices, converted textures; the PS2 sound chip's 2 MB |
 | video memory (4 MB, PSP-2000 and later) | five pictures of 512 x 272 in 16 bits, the depth buffer, kept vertices (about 1.9 MB), at the end two times 160 KB for the vertices of a picture and 128 KB for figures. Vertices belong here: read from the main memory they make the CPU wait. The Media Engine cannot reach it. |
 
-Started from the PSP's menu a program gets only 51 MB, started by another program 55 (ARK-5). The loader needs 54.5 MB and starts itself once more through `sctrlKernelLoadExecVSHMs2` if there is less
-(`sceKernelLoadExec` refuses with 80020149). `again.txt` marks the second start; if memory is missing then too, a message says so.
+ARK gives a program 55 MB, or 51 if the PSP has its partition 11 of 4 MB (`core/compat/psp/high_mem.c` of ARK). That changes from start to start and no setting changes it, so the game gets along with
+51 MB, and with about 1.5 MB less for plugins. `arena_open` in `gfx.c` takes what there is, up to 17 MB; what is missing is taken from the kept vertices (6.5 MB, 1 MB at least). If they are then full, they get
+the volatile 4 MB as a second place (`vol_take`). Before a savegame, the walk map or sleep `vol_give` waits until no picture is being made, forgets the sets that lie there and unlocks; they are made again.
+Below `NEED` the firmware did not look at MEMSIZE (24 MB); then the loader starts itself once more through `sctrlKernelLoadExecVSHMs2` (`again.txt` marks it), and if that does not help a message says so.
 
 ## Runtime (`runtime/boot`)
 * `kernel.c`: PS2 threads and semaphores on PSP threads. The main thread must stay on its own PSP stack: moving sp to the
